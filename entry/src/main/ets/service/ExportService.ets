@@ -400,9 +400,9 @@ export class ExportService {
     let dst: fileIo.File | null = null;
     let written: number = 0;
     try {
-      src = fileIo.openSync(srcPath, fileIo.OpenMode.READ_ONLY);
+      src = await fileIo.open(srcPath, fileIo.OpenMode.READ_ONLY);
       // TRUNC：Picker 可能返回一个已存在的空文件，直接覆盖
-      dst = fileIo.openSync(dstUri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      dst = await fileIo.open(dstUri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
 
       // ★★ 5.1.65：同步 64KB 拷贝改**异步**（40 张图曾把主线程占满 2~4 秒）。
       //
@@ -445,14 +445,14 @@ export class ExportService {
     } finally {
       if (src !== null) {
         try {
-          fileIo.closeSync(src);
+          await fileIo.close(src);
         } catch (e) {
           // 忽略
         }
       }
       if (dst !== null) {
         try {
-          fileIo.closeSync(dst);
+          await fileIo.close(dst);
         } catch (e) {
           // 忽略
         }

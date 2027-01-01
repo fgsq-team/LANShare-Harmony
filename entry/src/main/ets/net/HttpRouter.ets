@@ -1082,15 +1082,17 @@ export class HttpRouter {
       Log.w(TAG, `stageFile 拒绝非授权 URI: ${uri}`);
       return HttpResponse.forbidden('仅支持用户授权选取的文件');
     }
-    let fd: number = -1;
     let total: number = 0;
     try {
-      const f: fileIo.File = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
-      fd = f.fd;
+      const f: fileIo.File = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
       try {
-        total = fileIo.statSync(f.fd).size;
+        const stat: fileIo.Stat = await fileIo.stat(f.fd);
+        total = stat.size;
       } catch (e) {
         total = 0;
+      } finally {
+        // sendFileRange 会重新打开 URI，这里只负责查询大小。
+        await fileIo.close(f);
       }
     } catch (e) {
       const err: BusinessError = e as BusinessError;

@@ -2,6 +2,8 @@
 
 局域网文件传输工具的鸿蒙化实现。ArkTS 原生重写，与 Android 原版**协议字节级一致**，可直接互通。
 
+> **已上架华为应用市场**：可在应用市场搜索「LANShare局域网互传」下载，或[直接前往应用市场详情页](https://appgallery.huawei.com/app/detail?id=com.lanshare.hmos)。
+
 | | |
 |---|---|
 | 包名 | `com.lanshare.hmos` |

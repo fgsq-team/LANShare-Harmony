@@ -1,195 +1,23 @@
 /**
- * 主页面 —— 替代 Android 的 HelloActivity + MainActivity + FragmentFiles 那套 UI
+ * 主页面 —— 承载「共享 / 消息 / 文件」三个 Tab 及全部弹窗、浮层。
  *
- * 原项目 62 个 layout + Fragment/Adapter 体系在鸿蒙侧统一改为 ArkUI 声明式组件。
- * 本页承载"服务控制台 + 设备列表 + 文件发送入口"这三块；
- * 文件浏览/聊天等页面仍按 B2 批次逐个补。
+ * 页面构成：
+ *   - 共享页：运行模式、本机名称、网页访问地址（复制 / 二维码）、在线设备列表、发送入口
+ *   - 消息页：目标设备胶囊 + 聊天气泡（文本 / 文件 / 图片 / 视频 / 宫格）+ 输入框
+ *   - 文件页：已接收文件列表（另存为 / 删除 / 清空 / 多选 / 缩略图 / 预览）
+ *   - 弹窗与浮层：设备选择、发送类型选择、删除确认、关于、全屏预览、传输进度浮窗
  *
- * ⚠️ 与 Android 版的形态差异（vivi 2026-09-30 决策）：
- * 本应用**不做后台保活**，退到后台即停服、回前台自动恢复。
- * 因此页面上的文案要明确告诉用户"保持本页在前台"，不能沿用"装了就能后台待命"的说法。
- *
- * ## 2026-09-30 界面改版（vivi 决策）
- * | 诉求 | 落法 |
- * |---|---|
- * | 打开即共享，不要「开始共享」按钮 | `aboutToAppear` 自动 `startSharing`；仅失败时露出「重试」 |
- * | 删掉「在线设备/当前连接/网页访问」统计行 | 整行删除（数据仍在 snapshot 里，只是不上屏） |
- * | 访问地址模块做小 | 去说明文案 + 去「打开网页端」假按钮，网址与复制钮并排一行 |
- * | 标题和状态栏重叠 | 沉浸式下自取 `AvoidArea`，标题栏按状态栏高度让位（不写死数值） |
- * | 日志单独一个 tab | `Tabs` 底部多页：共享 / … / 日志 |
- *
- * ## 2026-09-30 第二轮（vivi 决策）
- * | 诉求 | 落法 |
- * |---|---|
- * | 加「消息」tab，双方互发文字 | 页签 共享/消息/日志；消息页含目标设备胶囊 + 气泡列表 + 输入框；发送走 `LanService.sendTextMessage` |
- * | 底栏小白条位置与 tab 栏不同色 | 去掉 `Tabs` 的 bottom padding，改成一个与 tab 栏同色的显式底条（高度取避让区，不写死） |
- *
- * ## 2026-09-30 第四轮（vivi 决策）
- * | 诉求 | 落法 |
- * |---|---|
- * | 接收文件单独一个 tab | 页签改为 共享 /「文件」/ 消息 / 日志；文件页含另存为 + 删除 + 清空，切到该页自动刷新列表 |
- *
- * ## 2026-09-30 第五轮（vivi 决策）
- * | 诉求 | 落法 |
- * |---|---|
- * | 相册选择器与文件选择器并列 | 设备行两个按钮「相册」/「文件」；相册走 `PhotoViewPicker`（URI 永久授权：无需权限、无需先复制到沙箱） |
- * | 收/发进度在文件页也显示 | 文件页顶部复用 `snapshot.transferText` 的进度条 |
- * | 删掉日志 tab、消息放中间 | 页签改为 共享 / 消息 / 文件；日志改为共享页底部的「复制日志」按钮 |
- *
- * ## 2026-09-30 第三轮（vivi 决策）
- * | 诉求 | 落法 |
- * |---|---|
- * | 沙箱里的文件删不掉 | 「接收到的文件」每项加「删除」、顶部加「清空」，删前弹确认框；删除走 `ExportService.deleteFile/deleteAll`，带路径守卫 |
- *
- * ## 2026-09-30 第六轮（vivi 决策）
- * | 诉求 | 落法 |
- * |---|---|
- * | 设备名手动可改 | 共享页「运行模式」卡顶部加「本机名称」行：点「编辑」就地改，写入 preferences 并实时生效（下一轮 UDP 广播即带新名），重启沿用；编辑态「恢复默认」清除自定义名回到设备市场名 |
- * | 悬浮窗加大、长文件名显示全 | `transferFloat` 改为两行（文案最多 2 行，不再单行截断）+ 顶部 Linear 进度条，宽度 92%→96% |
- * | 传输完成自动刷新文件页 | `onSnapshot` 改用 `transferText` 由非空变空的跳变触发刷新，覆盖「接收侧」收完这类原本漏刷的场景 |
- * | 消息页发送入口收敛为加号 | 删除消息页独立的「相册/文件」行；在输入框右侧加「+」按钮，`bindMenu` 弹出「相册/文件」选择 |
- *
- * ## 2026-09-30 第九轮（vivi 决策）
- * | 诉求 | 落法 |
- * |---|---|
- * | 消息页显示一条文件消息、点击跳文件页 | `ChatMessage` 新增 `kind`（`text`/`file`）；`LanService.onTransferReport` 在**传输成功**（`done && ok`）时插一条 `kind='file'` 的记录，内容为文件名（多发时为「N 个文件」）；气泡显示「收到文件/已发送文件 + 文件名 + 点击查看」，点击走 `openFileTab()` 刷新列表并切到文件页（index 2）。⚠️ 失败不插，否则会让人误以为传成了 |
- *
- * ## 2026-10-01（vivi 决策）
- * | 诉求 | 落法 |
- * |---|---|
- *
- * ## 2026-10-01 第五轮（vivi 真机实测）
- * | 诉求 | 落法 |
- * |---|---|
- * | 文件名自适应没生效 | 上一版在 `maxLines(2)` 之外又叠了 `lineHeight(19)` —— 它同时约束行高与组件高度，正是「两行没出来」的原因。本次**移除 `lineHeight`**，只留 `maxLines(2)`（Text 高度随实际行数走，天然自适应）+ `wordBreak(BREAK_ALL)`（无空格长英文名默认整词溢出、折不出第二行） |
- * | 去掉每行的「删除」按钮，改长按多选，多选后一次保存/删除 | 行内只剩「发到网页 / 另存为」；`LongPressGesture` 长按进多选，顶部条「已选 N / 全选 / 取消」，底部条「另存为(N) / 删除(N)」；批量另存走 `ExportService.saveMany`（一次弹窗、多文件名） |
- * | 设备关闭后列表里过一会才消失 | ① `DEVICE_OFFLINE_MS` 15s → **9s**；② 新增 `LanService` 1s 巡检 `sweepDevices()` —— 离线是「超时」判定的，那一刻**没有任何事件**，不主动巡检就只能等下一次别人发包才刷新 |
- * | 网页地址旁加二维码按钮 | 访问地址卡片「复制」旁新增「二维码」，弹窗用 ArkUI **内建 `QRCode` 组件**渲染 `webUrl`（无需三方库） |
- * | 消息历史记录退出应用就清空 | 新增 `LanService.restoreChat/scheduleChatSave/saveChatAsync`：落盘到 `${filesDir}/chat_history.json`（MiniJson 手写序列化），启动时恢复；「清空」连持久化一起清 |
- *
- * ## 2026-10-01 第七轮（5.0.15，vivi 真机实测）
- * | 诉求 | 落法 |
- * |---|---|
- * | 多选后返回不该回桌面 | 补 `onBackPress()`：多选态 → 取消多选；二维码 / 发文件弹窗 → 关弹窗；都不是才交还系统。**返回的语义是「先退掉最上层临时状态」** |
- * | 把文件页的删除按钮加回来 | 行内恢复「删除」（红字浅底，落在第二行右侧）；长按多选继续保留 —— 删一个点按钮、删一批用多选 |
- * | 接收还是不够流畅 | ① `snapshot` 签名**剔除** `connections` / `webRequests` / `onlineDevices` / `knownDevices` —— 前两个在接收期高频变化（16 条分片连接反复建立/关闭），而界面上根本不渲染它们，放签名里等于让每次「有分片连上」都触发**整页重建**；② 解密切片 512KB → **256KB**、让帧预算 16ms → 12ms |
- * | 对方关掉 App 十秒左右才显示下线 | **换掉判死模型**：UDP「信任分」在本机与修改版平板之间**从未攒够过**（对端不理 `UDP_GET_DEVICES`，偶尔命中的那次也只是撞上它自己的周期广播、RTT 超判据），实际一直走 8s 兜底。改成 **TCP 复核** —— 向对端文件端口 5856 建一次连接（**不发任何字节**就关，免得被引到私有协议分支），连不上连续 2 次即判死。预期 **2~3s** 消失（见 `LanConfig.DEVICE_TCP_*`） |
- *
- * ## 2026-10-01 第八轮（5.0.16，vivi 真机实测）
- * | 诉求 | 落法 |
- * |---|---|
- * | 删除确认弹窗的文件名字体过大、显示不全 | 系统 `showDialog` 的 **title 字号固定、且不按内容折行** —— 把「删除『<长文件名>』？」整句塞进 title，长名必然被截。**改为自绘弹窗**：标题固定 16fp 短文案，文件名单独一块 **13fp** 小字（`wordBreak(BREAK_ALL)` + `maxLines(5)`），多长的名字都能整段折行看全 |
- * | 收到的图片想要缩略图、点了能看大图 | ① 按扩展名识别图片 → 行内 **48×48 缩略图**（`fileUri.getUriFromPath()` 取沙箱 URI，配 `sourceSize(96)` 压解码尺寸 —— 不压的话 40 张原图会被整张解进内存）；② 普通态**点一下进全屏预览**（双指缩放 / 双击复位 / 放大后可拖动 / 返回键或「关闭」退出） |
- *
- * ## 2026-10-01 第六轮（5.0.14）
- * | 诉求 | 落法 |
- * |---|---|
- * | 首页的网址显示不全了 | 上一版把「复制 / 二维码」与网址放同一行，`layoutWeight(1)` 只拿到剩余宽度（约 200vp）放不下 26 字符的地址。改为按钮上移到标题行，**网址独占整行铺满** |
- * | 检测设备下线还是不够快 | ① 收到 `UDP_DEVICES_OFF_LINE(1003)` 立刻移除（原版 Android 就是这么做的，smali `LANService.smali:14116`；我们此前只发不收）；② 对安静 1.2s 的设备发 **UDP 单播探活**；③ `SCAN_TIME` 5s→3s |
- * | 接收文件时界面卡顿、切 Tab 卡好几秒 | ① 进度从 `snapshot` 拆成独立 `@State`（`tText`/`tPercent`），10Hz 的进度刷新不再触发**整页重建**；② `snapshot` 其余字段走签名比较，没变就不赋值；③ 接收循环里同步逐字节解密切片 + 预算**让帧给 UI**（`FileTransfer.yieldFrame`） |
- * | 多选后取消保存，不该退出多选 | `ExportService.saveMany` 改返回 `SaveOutcome`（带 `cancelled`）；取消时保留勾选与多选态，原样停住等用户再点一次 |
- *
- * ## 2026-10-01 第四轮（vivi 真机实测）
- * | 诉求 | 落法 |
- * |---|---|
- * | 进度条仍不线性，70% 左右一下跳到 100% | 两处：① 接收侧**每条连接独占一个 fd 复用**（原来每块 `openSync`+`closeSync`，1GB ≈ 1000 次同步系统调用压在 UI 线程上，落盘被拖慢 → 进度显不出来、末段猛涨）；② 上报节流状态由「每连接私有」改为**跨分片共享**，原本全局百分比每变 1%，16 条连接会**各自上报一次**（≈1600 次，其中 15/16 是重复值）。另给进度条加 240ms 线性过渡动画，视觉上"追上去" |
- * | 接收文件过程中页面卡顿 | ① 同上：去掉了每块 open/close 与 16 倍冗余上报；② `onSnapshot` 原来**每次 emit 都无条件**重建 `this.devices` 数组（进度 10Hz → 每秒十几个同内容新数组，设备列表 ForEach 反复 diff），改为**签名比较**后才换引用 |
- * | 文件名一行放得下就一行、放不下才两行 | `maxLines(2)` 本身就是"内容自适应行数"（高度随内容走，不给固定 height 就不会撑成两行）；另补 `wordBreak(BREAK_ALL)` —— 无空格的长英文/哈希名默认被当整词溢出，第二行折不出来 |
- * | 设备列表显示传输协议版本（V1~V4） | 设备行加**版本徽章**（取对端广播的 `dataVersion`：4→V4，3→V3…；>=5 的非官方代次显示 V?），同时带进消息页胶囊与发文件弹窗 |
- * | 设备发现有点慢（官方版也慢） | ① 收到对方 `UDP_GET_DEVICES` 探测**立即单播应答**（原逻辑双方各等 5s 周期，最坏慢一整拍）；② 启动时 burst 补探（0.7s / 1.8s 各一轮），不再只发一次就干等 5s |
- *
- * ## 2026-10-01 第三轮（vivi 真机实测）
- * | 诉求 | 落法 |
- * |---|---|
- * | 接收进度条一直在 1%~2% 之间跳动、然后立马 100% | **根因在分片接收的进度累加方式**：进度上报的是 `part.received + got`，而 `received` 只在「整片收满」时才累加 —— 16 片并发推进时，每条连接报的都是「自己那一片的局部进度」，互相覆盖 → 低区间来回跳；16 片几乎同时收满后一次性跳到 100%。改为**每落地一块就累加到跨片共享的计数器**，上报值必然单调递增 |
- * | 文件页「接收到的文件」文件名过长显示不全 | 原来文件名与三个按钮同在一个 `Row` 里，按钮横向占掉约 2/3 宽度，留给名字的只有 ~120vp（一行十几个字符）。改为 `Column` 两段式：**名字独占整行 + 最多 2 行**，按钮移到下一行右对齐 |
- *
- * ## 2026-10-01 第二轮（vivi 决策）
- * | 诉求 | 落法 |
- * |---|---|
- * | 传完文件后文件页大小不更新，刷新也无效，只能重启 App | **根因是 ForEach 的 keyGenerator 只用了 `f.path`**：传输中路径不变、只有 size 在长，key 恒定 → ArkUI 复用旧的 ListItem 与其 item 对象，`f.sizeText` 永久停在首次渲染时的「部分大小」。手动刷新只换了数组、key 没变故什么都不重建；重启 App 整树重建、首次生成 key，才拿到最新 stat 值。改为 `key = path\|size\|mtime`，三者任一变化即重建该行（`statSync` 本身是实时的，不走缓存，无需改数据层） |
- * | 多台设备在线时按「+」先选设备 | 「+」由 `bindMenu` 改为 `onClick` → `openPlus()`：已在胶囊选了设备 / 只有一台在线 → 直接进「相册或文件」；多台且选的是「所有设备」 → 先弹设备列表（`pickDialog`，两步：`pickStep` 1=选设备 2=选类型）。选完设备顺手把上方胶囊同步过去。⚠️ 菜单是静态的，做不到按设备数量分叉，所以必须换成自定义弹窗 |
- *
- * ## 2026-10-01 第八轮（vivi 真机诉求，5.0.17）
- * | 诉求 | 落法 |
- * |---|---|
- * | 消息页也要显示图片缩略图、可以点开 | `chatBubble` 里的「文件气泡」抽成 `chatFileBubble(m, mediaPath)`；收到的图片消息先渲染 128×128 缩略图（同样配 `sourceSize` 压解码尺寸），点一下进**同一个**全屏预览浮层。`openMediaPreview` 的入参从 `ReceivedFile` 改成 `(path, name)` —— 消息气泡手里只有一个路径，造不出「文件」页那个模型 |
- * | 图片能不能长按保存到相册 | 新增 `saveImageToAlbum()`：`photoAccessHelper.showAssetsCreationDialog`（**不需要任何权限声明**，弹系统确认框换一批带写权限的媒体 URI）+ 复用 `ExportService.copyTo` 写字节（「另存为」已在真机跑通的同一条路径）。入口两个：**长按图片气泡**、全屏预览顶栏「存相册」按钮 |
- * | ⚠️ 消息里只有文件名，路径从哪来 | `refreshReceived()` 时顺手建一张 **文件名 → 沙箱路径** 的表（`rebuildRecvIndex`）。⚠️ 必须额外登记一个「去掉重名后缀」的**别名键**：对端发来的图叫 `photo.jpg`，沙箱里已有同名时落盘会被 `FileKinds.dedupeName` 改成 `photo(1).jpg`，而气泡里存的永远是对端发来的**原名** —— 只登记真名的话，第二张同名的图就永远没有缩略图（`IMG_0001.jpg` 这种一发就是一批，太常见了） |
- *
- * ## 2026-10-01 第九轮（vivi 真机诉求，5.0.18）
- * | 诉求 | 落法 |
- * |---|---|
- * | 消息页点图片/视频别再跳文件页 | `msgImagePath` → `msgMediaPath`（图片 + **视频**都给路径）；气泡里图片走 `Image`、视频走**解出来的首帧** `PixelMap`；点击按类型分流 —— 图片进缩放预览、视频进 `Video` 播放器，**只有其它类型文件才 `openFileTab()`** |
- * | ⚠️ 视频怎么当缩略图 | `Image` 喂视频路径只会得到空白（图/视频解码器不是同一个）。用 `media.createAVImageGenerator()` + `fdSrc` + `fetchFrameByTime(0, AV_IMAGE_QUERY_CLOSEST_SYNC)` 解出首帧 `PixelMap`。⚠️ fd **必须活到 fetch 返回**；`release()` 要 await |
- * | 点开图片后长按就能存相册 | 图片预览的 `GestureGroup` 里加 `LongPressGesture`（与捏合/拖动/双击并列，Parallel 模式下不打架）。存相册本身扩到**视频**：`PhotoType.VIDEO`；⚠️ 视频几百 MB，`copyTo` 是同步逐块读写，先弹「正在保存」并**让出一帧**再拷，否则连提示都画不出来 |
- *
- * ## 2026-10-01 第十轮（5.0.31，vivi 真机诉求）
- * | 诉求 | 落法 |
- * |---|---|
- *   ③ `objectFit` 改 `Contain` —— 比例没量出来时宁可留边也不裁；④ `sourceSize` 按同一比例给 |
- * | 收到多个图片只显示第一张、点开左右滑动 | `TransferReport.fileNames` 带上整批名字 → `ChatMessage.files`（落盘也带）→ UI 逐个反查成路径 → 气泡出**第一张** + 「共 N 张」角标；点开进 `Swiper` 画廊，顶栏显示 `i/n`。⚠️ 非当前页的视频只出首帧（多个 Video 共用一个 controller 行为未定义） |
- * | ⚠️ 文件名里有换行怎么办 | `ChatMessage.files` 用 `\n` 分隔（`MiniJson.quote` 会转义成 `\n`），文件名本身不会出现换行 |
- *
- * ## 2026-10-01 第十一轮（5.0.35，vivi 真机诉求）
- * | 诉求 | 落法 |
- * |---|---|
- * | 消息页文件气泡做矮一点长一点，左缩略图右文件名 | `chatFileBubble` 由纵向 `Column` 改横排 `Row`：左 `mediaThumb(48)` + 右 `Column(状态+文件名+提示)`，`layoutWeight(1)` 撑满、`constraintSize maxWidth 78%→88%`、纵向内边距 8→6，整体更矮，像文件页那样但不那么长 |
- * | 多选后返回应取消多选、不是回桌面 | `onBackPress()` 此前只处理了 `fileSelectMode`，漏了 `chatSelectMode` → 补 `if (this.chatSelectMode) { this.exitChatSelect(); return true; }` |
- * | 删除提示应说明只删记录不删文件 | `batchDeleteChat` 确认文案 `删除后无法恢复` → `仅删除聊天记录，不会删除已接收的文件` |
- * | 复制文字消息别连用户名和时间 | `copyChat` 去掉 `[时间] 用户名: ` 前缀，只复制 `m.content`；多选态顶栏新增「复制」按钮（`copySelectedChat`，只复制选中正文）；新增通用 `copyText` |
- * | 关于页加 QQ 群与更新链接 | 新增 `ABOUT_UPDATE` 常量 + 关于弹窗「QQ 交流群 538809905」「更新地址 https://pan.quark.cn/s/04d4a2a1a13a」，各带「复制」按钮 |
- *
- * ## 2026-10-01 第十二轮（5.0.36，vivi 真机诉求）
- * | 诉求 | 落法 |
- * |---|---|
- * | 文件气泡长度别固定那么长，按文件名自适应 | 去掉 5.0.35 给右侧 `Column` 加的 `layoutWeight(1)`（它会把气泡撑到 `maxWidth` 上限）；现在 `Row` 按内容收缩 —— 短文件名就是短气泡，只有长名字才长到 `constraintSize maxWidth 88%` 上限后换行 / 省略。`alignItems(HorizontalAlign.Start)` 保留（左侧对齐，不随气泡变宽） |
- *
- * ## 2026-10-02 第十三轮（5.0.37，vivi 真机反馈：关于页只剩两个网址）
- * | 现象 | 根因 / 落法 |
- * |---|---|
- * | 「关于」弹窗背景变空白，只剩 QQ 群 + 更新地址两个网址 | 5.0.35 的补丁把这两个 `Column` **插到了主卡片 `Column({space:12})` 的收尾花括号之后**（在 `.width('86%')` 后面）。于是 `.padding(16) / .backgroundColor(C_CARD) / .borderRadius(14) / .shadow(...)` 这串**链式属性被挂到了最后一个子块（更新地址）上**，主卡片丢白底；而两个新块变成 `Stack` 的直接子节点，直接浮在半透明遮罩上 —— 于是只剩两个网址。修法：按行区间整体重写 `aboutDialog()`，两块挪回卡片 Column 内部，样式链挂回主 Column，并补 `constraintSize({maxHeight:'82%'})` 防止内容变高顶出屏幕。⚠️ **教训：往 `@Builder` 里追加子块，必须确认插入点在目标容器的花括号内；插错位置时 ArkTS 不报错，只是样式链被"顺延"到别的节点上** |
- *
- * ## 2026-10-02 第十四轮（5.0.38：收到图片/视频自动存相册）
- * | 诉求 | 落法 |
- * |---|---|
- * | 像捷传那样，收到的图片视频直接进相册 | 复用已有的 `showAssetsCreationDialog`（**免权限**），把它从「手动长按」接到**接收完成那一刻**：`onSnapshot` 聊天条数变化分支捕获 `oldCount` → `autoSaveNewMedia()` 挑出新增的「收到 + kind=file」记录里能解析出沙箱路径的图/视频 → `autoSaveAlbumBatch()` **整批一次弹框**逐个 `ExportService.copyTo`。⚠️ 用 `timeMs` 60 秒新鲜度挡掉「启动 restoreChat 灌历史」那次条数跳变，否则每次开 App 都会把历史图视频重弹一遍保存框 |
- * | 不想被自动打扰怎么办 | 设置区新增「收到图片/视频自动存相册」开关（默认开），持久化到 LanService 的 `PREF_CFG` |
- * | 为什么不用 WRITE_IMAGEVIDEO | 它是**受限权限**，普通应用申请不到。`showAssetsCreationDialog` 不需要任何权限声明，代价只是要弹一次系统确认框。前提：module.json5 的 abilities 必须配 label 和 icon，否则确认框显示不出应用名 |
- * | ⚠️ 已知边界 | 手机形态**没有**静默直写系统「下载」目录的通道 （`READ_WRITE_DOWNLOAD_DIRECTORY` 官方限定仅 2in1 / 平板；`Environment.getUserDownloadDir()` 依赖的 SysCap 也仅 2in1）。非图片视频的文件仍需走「另存为」Picker |
- *
- * ## 2026-10-02 第十五轮（5.0.39，vivi 真机反馈：发 1 张图不弹保存框）
- * | 现象 / 诉求 | 根因 / 落法 |
- * |---|---|
- * | **发 1 张图不弹保存框，发 2 张才弹**（重启也一样） | 路径靠 `recvIndex` 反查，而 `recvIndex` 只在 `refreshReceived()` 里重建，`refreshReceived()` 又只在「`transferText` 由非空变空」时触发 —— **小文件一次进度都没刷过**（transferText 全程空串）就永远不触发。1 张小图正好命中（索引是旧的 → 解析出 0 条路径 → 静默 return）；2 张耗时够长、刷过进度 → 索引是新的 → 才弹得出来。**修法不是调时序，而是不再依赖时序**：改成「待存队列 `autoSavePending` + 已处理集合 `autoSaveHandled`」，入队后无条件先 `refreshReceived()` 建索引，解析不出的留队里，并在 `refreshReceived()` 末尾再 `flushAutoSave()` 试一次 |
- * | 存进相册后把沙箱里的删掉（不留双份） | `autoSaveAlbumBatch` 里每个文件 `copyTo` 成功后 → **① 先 `cacheThumb()` 缓存 320px 小图 ② `setAlbumIndex()` 记相册 URI ③ 才 `ExportService.deleteFile()` 删沙箱副本**。顺序不能反（先出缩略图再删）。⚠️ 用户在确认框上点**取消**时不删 —— 那份是唯一的一份 |
- * | 点消息页的图/视频直接跳相册 | `onFileBubbleClick()` 分流：有相册 URI → `startAbility` 跳系统相册（`com.huawei.hmos.photos` 失败再试 `com.ohos.photos`）；没有 → 走原来的应用内预览；都不是 → 跳「文件」页 |
- * | 沙箱副本删了缩略图还会在吗 | 会。`cacheThumb()` 在删之前把小图写进 `filesDir/album_thumbs/<msgid>.jpg`，并记下真实宽高比；`bubbleMediaPath()` 优先用沙箱那份、没了就用缓存图。⚠️ 为什么不读相册 URI：那是个**写授权** URI，回头去读不一定读得到 |
- * | ★ 重启后缩略图全丢、点击又跳回文件 tab（5.0.43）| **索引持久化把 key 丢了**：落盘时只写了 value（`uri|thumb`）没写消息 id，读回来却用 `segs[0]`（相册 URI）当 key ⇒ 重启前 key 是 `m.id`（内存里，正常），重启后 key 变成 URI ⇒ `albumPart(m.id,n)` 永远查不到。修法：行格式改成 `id|uri|thumb`；旧的两段式行还原不出 id，直接丢弃。⚠️ 教训：**Map 持久化必须把 key 一起写进去**，而"读回来时用第 0 段当 key"这种写法编译期、运行期都不报错，只有重启才现形 |
- * | ★ 缩略图为什么从 cacheDir 挪到 filesDir | 鸿蒙**会在存储压力下清 `cacheDir`**（应用重启也可能丢）。缩略图是"沙箱副本删了之后唯一的一份"，不能放会被自动清的地方。顺带 `dropAlbumIndex()` 删记录时连缩略图文件一起删，否则会一直累积 |
- *
- * ## 2026-10-02 第十六轮（5.0.40，vivi 真机反馈：缩略图方向不对，纵向图显示成横向）
- * | 现象 / 诉求 | 根因 / 落法 |
- * |---|---|
- * | **纵向的照片缩略图是躺着的** | 三件事撞一起：① ArkUI `Image` **会自己读 EXIF 并旋转**（官方 FAQ 原文），所以直接显示沙箱原图那一路本来是对的；② 但 `cacheThumb()` 是「解码成 PixelMap → `packing()` 成 jpg」——**解码不应用 EXIF、pack 出的 jpg 也不带 orientation**，那张 320px 小图是**物理上躺着**的，又没有任何 EXIF 让 Image 转回来 → 躺着显示；③ `ensureMediaRatio()` 用 `getImageInfoSync()`，它返回的是**未旋转**的原始像素宽高 → 框的比例也反了（纵向图给了横向框）|
- * | 怎么修的 | **A** `cacheThumb()`：先读 `PropertyKey.ORIENTATION`，解码后 `pm.rotate(deg)` 把像素**物理转正**再 pack（缓存图本身变正，且不带 EXIF，Image 不会瞎转）；**B** `ensureMediaRatio()`：5/6/7/8（90°/270°）时**交换宽高**再算比例（因为 Image 会按 AUTO 把内容转过来，框要按"转完之后"给）；**C** 两处 `Image` 加 `.orientation(ImageRotateOrientation.AUTO)` |
- * | ⚠️ 为什么不给 Image 加 `.rotate({angle})` | `Image` 自己已经会按 EXIF 转，再转一次就是**转两遍**。AUTO 对没 EXIF 的缓存小图等价于 UP（不转），所以 A+B+C 这套组合不会双重旋转 |
- * | 镜像方向放弃了 | EXIF 的 2/4/5/7 带镜像。手机后摄几乎只出 1/3/6/8，为镜像引入翻转逻辑不值当 —— `exifDeg()` 只还原旋转那部分（5→270、7→90），且对任何非预期输入返回 0（不转），安全降级 |
- * | ⚠️ `ensureMediaRatio` 为什么改 async | 读 EXIF 的 `getImageProperty` **只有异步版**。这是它从同步改 async 的唯一原因。`ratioOf()` 里故意**不 await**（比例量到后 `thumbTick++` 会踢重绘，同步等反而卡渲染），用 `void` 明确丢弃 Promise |
- *
- * ## 2026-10-02 第十七轮（5.0.41，vivi 反馈：5.0.40 那版旋转**没修好**）
- * | 现象 / 诉求 | 根因 / 落法 |
- * |---|---|
- * | 5.0.40 改了但真机上还是躺着 | 两个各自独立、都足以让整件事**静默失效**的原因：**① `getImageProperty(ORIENTATION)` 返回值格式不统一** —— d.ts 只说「以字符串返回」，但华为官方 FAQ 示例代码比的是 `'Right-top'` 这类**语义串**（不是 `'6'`），5.0.40 的 `exifDeg()` 只认数字，命中语义串就返回 0（= 不转），表现跟 5.0.39 一模一样；**② `createPixelMap()` 没传 `editable: true`** —— SDK 原文「set to false ... operations such as writing pixels will fail」，`rotate()` 正属此类，失败又被 catch 掉只 Log.w，于是静默失效 |
- * | 三重保险（自动切换，绝不双重旋转） | **A** `exifDeg()` 同时认数字 `'6'`、兜底文本 `'Unknown Value 6'`、语义串 `'Right-top'`；**B** 解码时直接传 `rotate: deg` 一步到位 + 开 `editable: true`；**C** **运行时验证有没有真转** —— 90/270 时「横竖性」必须翻转，没翻就补一次 `pm.rotate(deg)` 再验一次，仍不生效才记进 `mediaRot` 交给 `Image.orientation()` 显示层补 |
- * | ⚠️ 显示层为什么不能一律显式给角度 | ArkUI `Image` **会自己读 EXIF 并旋转**（官方 FAQ 原文），沙箱原图再显式给就是转两遍。所以：沙箱原图（不在 `mediaRot` 表里）→ `AUTO`；缓存小图（自己 pack 的、不带 EXIF）→ 按 `mediaRot` 给，`0` 时强制 `UP`（防 pack 万一写回 EXIF 被二次旋转）|
- * | ⚠️ 补转时框的比例也要跟着换 | 物理没转成、靠显示层补时，`iw/ih` 还是躺着的比例 → 记比例必须按「转完之后」给（90/270 交换宽高），否则变成「竖图塞横框」|
- * | 留了排查入口 | `cacheThumb()` 里 `Log.i(TAG, "EXIF <名>: ori='<原值>' -> N度")` —— 再不对就抓这条日志，一眼看出设备上到底返回什么 |
- * | 5.0.41 也没修好（"弹窗时正常、保存完就变"）| 说明**旋转角度拿到的还是 0**。弹窗那一刻显示的是沙箱原图，Image 自己读 EXIF 转正，所以看着正常；保存后沙箱副本被删、改用我们 pack 的小图，那张图物理躺着又没 EXIF → 变横。⚠️ 反推：**"弹窗时正常"不能证明 EXIF 读到了** —— 那时即使 EXIF 没读到，Image 也能靠 AUTO 转对，只是框比例错（留白），用户不一定察觉 |
- * | ★ 不再靠系统 API 猜格式（5.0.42）| 三件事：① **自己读 JPEG 字节拿 EXIF**（`jpegExifDeg()`：SOI→APP1→"Exif\0\0"→TIFF IFD0→tag 0x0112，位置是标准规定的，与设备实现无关）；② pack 完**把小图再读回来验横竖性**（前面任一环出问题都会暴露）；③ 仍不对就**复制原文件兜底**（带 EXIF，Image 自己转正，方向必定正确，代价只是多占空间）。`mediaRot` 新增 `-1` = "这份缓存带 EXIF，显示层用 AUTO" |
+ * 关键约定：
+ *   - 本应用不做后台保活：退到后台即停服、回前台自动恢复，页面文案提示用户保持本页在前台
+ *   - 页面状态由 LanService 的 ServiceSnapshot 驱动；传输进度等高频字段拆成独立 @State，
+ *     避免整页重建
+ *   - onBackPress() 按「先退最上层临时状态」处理：多选 -> 弹窗 -> 预览，都没有才交还系统
+ *   - 颜色统一使用文件顶部的命名常量，不硬编码色值
  */
 import { common, bundleManager, Want } from '@kit.AbilityKit';
 import { pasteboard, BusinessError } from '@kit.BasicServicesKit';
+// ★ 5.3.19：点文件拉起**真正的系统分享面板**（不是 viewData 的"打开方式"）
+import { systemShare } from '@kit.ShareKit';
 import { picker, fileUri, fileIo } from '@kit.CoreFileKit';
 import { window, KeyboardAvoidMode } from '@kit.ArkUI';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
@@ -204,6 +32,8 @@ import { OutgoingFile } from '../service/FileStorage';
 import { WebClient } from '../service/WebClientStore';
 import { ExportService, ReceivedFile, DeleteResult, SaveOutcome } from '../service/ExportService';
 import { LanDiscovery, LocalNetInfo } from '../net/LanDiscovery';
+// ★ 5.3.18：消息页点文件用系统应用打开 —— 复用 HTTP 那张 MIME 表推断 type
+import { ContentTypes } from '../net/HttpProtocol';
 import { ShareInbox, ShareBatch } from '../service/ShareInbox';
 
 const TAG: string = 'IndexPage';
@@ -217,6 +47,13 @@ const C_CARD: string = '#FFFFFF';
 const C_PAGE: string = '#F1F3F5';
 /** ★ 5.1.41：传输完成态的浮层底色（绿）—— 与进行中的蓝区分 */
 const C_DONE_OK: string = '#1E8E3E';
+// ★ 5.3.20：删除二选一弹窗配色（新建颜色统一抽命名常量，禁硬编码）
+const C_DANGER_BG: string = '#FDECEA';
+const C_DANGER_FG: string = '#E84026';
+const C_NEUTRAL_BG: string = '#F2F2F2';
+const C_NEUTRAL_FG: string = '#666666';
+const C_DETAIL_BG: string = '#F5F6F8';
+const C_MASK_BG: string = 'rgba(0,0,0,0.45)';
 
 // ★ 5.1.86 删除 `C_PROTO_BLUE` / `C_PROTO_ON_SEL`：
 //   5.1.85 曾用「蓝**字**」表示协议版本，5.1.86 全应用统一成
@@ -236,8 +73,8 @@ const ABOUT_SITE: string = 'http://lanshares.com/';
 const ABOUT_FALLBACK_VER: string = '5.3.14';
 
 /**
- * ★ 5.1.62（vivi 10-04「版本号 +1 并上传网盘」）：
- * **最后一个正式版**的版本号。★ 5.3.3（vivi 2026-10-16 定为正式版）。
+ * ★ 5.1.62：
+ * **最后一个正式版**的版本号。★ 5.3.3。
  *
  * ## 判据是「发布通道」，不是「新旧」
  * `5.3.3` 及更早 = 正式版；`5.3.3` 之后（如有） = 测试版。
@@ -309,8 +146,7 @@ struct Index {
   /**
    * 传输进度文案 / 百分比 —— **从 `snapshot` 里拆出来的独立 @State**。
    *
-   * ⚠️ 为什么必须拆（vivi 2026-10-01 真机：「接收文件过程中界面还是卡顿，
-   *    切换一下 Tab 页能卡好几秒」）：
+   * ⚠️ 为什么必须拆（接收文件过程中界面卡顿，切换 Tab 页要好几秒）：
    *    进度是唯一**高频变化**的字段（接收侧约 10 次/秒）。
    *    以前它和其余字段共用 `this.snapshot`，于是每次进度刷新都要
    *    `this.snapshot = s` —— 而整页上几乎所有组件都在读 `this.snapshot`，
@@ -328,7 +164,7 @@ struct Index {
    * ★ 5.1.50：浮层标题的**动词**（`接收`）。
    * 与文件名**分成两个组件**渲染 —— 5.1.49 拼成 `Text('接收 ' + 文件名)`
    * 一个字符串时，ArkUI **在空格处自动折行** ⇒「接收」独占第一行、
-   * 文件名被挤到第二行且再次截断（vivi 截图）。
+   * 文件名被挤到第二行且再次截断。
    */
   @State tVerb: string = '';
   /**
@@ -374,14 +210,17 @@ struct Index {
   /**
    * 「发文件给谁」弹窗的步骤：0=不显示 1=选设备 2=选相册/文件。
    *
-   * 拆两步是因为文件发送是**单连接模型**（一次只能发给一台设备），
-   * 多台设备在线时必须先定设备，不能像文字消息那样群发。
+   * 拆两步是因为发文件必须先定目标（单台或"所有设备"），
+   * 不像文字消息那样默认群发。★ 5.3.22：第 1 步新增「所有设备」行，
+   * 走 FileTransfer.sendGroup 群发（并发上限 4）。
    */
   @State pickStep: number = 0;
   /** 弹窗里选中的目标设备 IP */
   @State pickIp: string = '';
   /** 弹窗里选中的目标设备名（显示用） */
   @State pickName: string = '';
+  /** ★ 5.3.22：弹窗第 1 步是否选了「所有设备」（群发） */
+  @State pickAll: boolean = false;
   /** 上一帧是否正在传输（用于检测"传输刚结束"触发文件页刷新） */
   private lastHadTransferText: boolean = false;
   /**
@@ -400,7 +239,7 @@ struct Index {
    * 是否处于多选模式。**长按**文件列表里任意一行进入。
    *
    * 为什么要有它：长按进多选后可以一次另存 / 删除一批，比一个个点确认快得多。
-   * ⚠️ 5.0.13 曾把行内「删除」按钮整个去掉，5.0.15 按 vivi 要求**加回来了** ——
+   * ⚠️ 5.0.13 曾把行内「删除」按钮整个去掉，5.0.15 **加回来了** ——
    *    现在文件名独占一行、按钮都在第二行，三个按钮也不会再把它挤扁。
    *    两种删法并存：删一个点行内按钮，删一批长按多选。
    */
@@ -427,7 +266,7 @@ struct Index {
   /**
    * 5.0.39：已存进相册的媒体 —— 消息 id -> `相册URI|缩略图缓存路径`。
    *
-   * ⚠️ 为什么必须有这张表：存完相册后沙箱副本会**被删掉**（vivi 要求不留双份），
+   * ⚠️ 为什么必须有这张表：存完相册后沙箱副本会**被删掉**，
    *    `recvIndex` 立刻查不到它 —— 气泡缩略图和「点击打开」就都没了来源。
    *    所以删之前先缓存一张 320px 小图，URI 与缩略图路径一起记在这里。
    */
@@ -474,7 +313,7 @@ struct Index {
    * 「从系统分享面板投进来的文件，等用户选接收方」弹窗是否可见。
    *
    * 为什么必须自己写弹窗而不能交给系统分享面板：
-   *   本应用的诉求是「**选择发给附近哪台 LANShare**」，
+   *   本应用的目标是「**选择发给附近哪台 LANShare**」，
    *   而分享详情页（ShareExtensionAbility）只能放一个固定页面，
    *   且本工程 SDK 里**没有 ShareKit/systemShare**（只有 ShareExtensionAbility
    *   的类声明，没有 getSharedData）⇒ 走「应用内处理分享内容」这条纯 OH 路线。
@@ -507,8 +346,8 @@ struct Index {
   /**
    * 确认弹窗是否可见。
    *
-   * ⚠️ 为什么不用系统 `showDialog`（vivi 2026-10-01 真机：「删除弹窗的文件名字体过大、
-   *    显示不全」）：系统对话框的 **title 字号是内部固定的，且不按内容折行**，
+   * ⚠️ 为什么不用系统 `showDialog`（长文件名会被截断、显示不全）：
+   *    系统对话框的 **title 字号是内部固定的，且不按内容折行**，
    *    把「删除『<长文件名>』？」整句塞进 title，长名必然被截。
    *    自绘之后文件名可以单列一块小字、按需折行 —— 想多长都能看全。
    */
@@ -523,6 +362,23 @@ struct Index {
   @State confirmOkText: string = '删除';
   /** 等用户点击的那个 Promise 的 resolve —— null = 当前没有弹窗在等 */
   private confirmResolve: ((v: boolean) => void) | null = null;
+
+  // ---------------- ★ 5.3.20 文件页删除/清空：二选一弹窗 + 隐藏记录 ----------------
+  /**
+   * 文件页「删除 / 清空」改成两种语义：
+   *   - recordOnly **只删记录**：文件页列表不再显示，但 Download 里的物理文件保留；
+   *   - alsoFile   **删记录和文件**：列表隐藏 + 物理文件一起删（旧行为）。
+   * 因为文件页列表每次 `refreshReceived` 都会重扫 Download 目录，"只删记录"必须靠一份
+   * 持久化的**隐藏路径集合**挡住，否则重启/刷新后文件又冒出来。
+   */
+  @State deleteChoiceVisible: boolean = false;
+  @State deleteChoiceTitle: string = '';
+  @State deleteChoiceDetail: string = '';
+  /** 弹窗结果：'cancel' | 'recordOnly' | 'alsoFile' */
+  private deleteChoiceResolve: ((v: string) => void) | null = null;
+  /** 隐藏的文件绝对路径集合（只删记录时加入；重启从 json 恢复） */
+  private hiddenPaths: Set<string> = new Set<string>();
+  private hiddenPathsFile: string = '';
 
   // ---------------- 图片预览 ----------------
   /** 正在全屏预览的图片路径；空串 = 没有预览 */
@@ -811,7 +667,7 @@ struct Index {
   /**
    * ★★ 5.1.96：**批次代号** —— 看门狗强制复位时 +1，用来作废「在飞批次」的收尾。
    *
-   * 背景（vivi 2026-10-15 实测，ui_log_5195b）：看门狗复位 `autoSaveBusy=false` 后，
+   * 背景：看门狗复位 `autoSaveBusy=false` 后，
    * 新批次立刻接管并弹框；而**原来那个还在跑的批次** finish 时也会走
    * `then -> flushAutoSave()` ⇒ 同一批文件被弹两次框、**重复存进相册**。
    * 日志：16:02:50 与 16:02:51 两个「准备弹 266 个文件」；16:03:45 与 16:03:46
@@ -879,7 +735,20 @@ struct Index {
   private autoSaveWaitLog: string = '';
   private autoSaveWaitLogAt: number = 0;
 
+  /** ★ 5.3.19：上次 onSnapshot 见到的服务状态，用于检测"服务刚起来" */
+  private lastServiceState: number = ServiceState.STOPPED;
+
   private onSnapshot: (s: ServiceSnapshot) => void = (s: ServiceSnapshot) => {
+    // ★★ 5.3.19：服务**刚进入 RUNNING** 时必须重建文件索引。
+    //   冷启动时 receiveRoot 由 startSharing 设置，而 restoreChat 那次 refreshReceived
+    //   发生在设置之前 ⇒ 那次列盘 root 是空串、拿到 0 个文件 ⇒ 历史文件气泡
+    //   recvPathFor 永远查不到 → 点开提示"文件没准备好"（真机诊断日志实证）。
+    //   这里用跳变检测（STOPPED/STARTING → RUNNING）只刷一次，避免每次 emit 都扫盘。
+    if (s.state === ServiceState.RUNNING && this.lastServiceState !== ServiceState.RUNNING) {
+      this.refreshReceived();
+    }
+    this.lastServiceState = s.state;
+
     // ---- 1. 传输进度：只更新独立 @State，**不赋值 this.snapshot** ----
     // 这两行是「接收时不卡顿」的关键：10Hz 的进度刷新从此只重渲染那一个浮层。
     // ★ 5.0.65：进度浮层的三个 @State 也走闸门 —— 传输**结束**时 tText 由非空
@@ -913,9 +782,9 @@ struct Index {
     this.tDoneBg = s.transferDone ? C_DONE_OK : C_PRIMARY;
     // ★★ 5.1.44：完成提示的**可靠通道** —— 浮层的颜色/图标连续两版不生效，
     //   而 toast 走系统组件，与 ArkUI 的 @State → 视图追踪**完全无关**。
-    //   这条同时满足 vivi 的原始需求「完成后加完成提示、保留 3 秒」，
+    //   这条同时满足「完成后加完成提示、保留 3 秒」，
     //   并且**自带自证能力**：toast 出现 = 完成逻辑确实跑了。
-    // ★ 5.1.49：**去掉「传输完成」的系统 Toast**（vivi 要求）。
+    // ★ 5.1.49：**去掉「传输完成」的系统 Toast**。
     //   浮层现在能可靠显示完成态（绿底 + 静态 ✓ + 「接收完成 · 大小 · 速度」），
     //   Toast 属于重复信息，且会挡住底部设备列表 3 秒。
     //   ⚠️ 5.1.44 加它时是当作「状态是否到位的自证旁路」；
@@ -1001,7 +870,7 @@ struct Index {
     //     OFFSET=0 整页上移（默认）→ 顶栏和进度浮层被顶出屏幕；
     //     RESIZE=1 压缩页面高度 → 顶栏固定，但**底栏被挤到键盘上方**；
     //     NONE  =2 完全不避让  → 页面高度不变：顶栏固定、**底栏留在屏幕底部**。
-    //   vivi 要的是「顶栏不动 + 底栏也不跟着上移」⇒ 只能取 NONE，
+    //   需要「顶栏不动 + 底栏也不跟着上移」⇒ 只能取 NONE，
     //   再自己给 TabContent 加键盘高度的 bottom padding 让输入框上移
     //   （tab 栏是 Tabs 的 bar，不吃 TabContent 的 padding，所以原地不动）。
     try {
@@ -1021,8 +890,7 @@ struct Index {
    * **全部**服务初始化。从 aboutToAppear 拆出来，保持进入路径单一。
    */
   private startServices(ctx: common.UIAbilityContext): void {
-    // ★ 5.3.12：冷启动查询与公共事件回调**两条路**都会调到这里 ⇒ 必须幂等，
-    //   否则 UDP/TCP/HTTP 会被起两遍（端口占用 + 重复广播 + 重复加载聊天记录）。
+    // 重复调用会起两遍（端口占用 + 重复广播 + 重复加载聊天记录）⇒ 必须幂等。
     if (this.servicesStarted) {
       return;
     }
@@ -1034,10 +902,19 @@ struct Index {
     });
     // 进页面时先把 IP 探出来，方便用户还没开共享就看到地址
     this.refreshLocalHint(ctx);
+    // ★ 5.3.20：「只删记录」的隐藏路径要先于首次列盘加载，否则隐藏的文件会闪一下
+    this.hiddenPathsFile = `${ctx.filesDir}/hidden_received_paths.json`;
+    this.loadHiddenPaths();
     this.refreshReceived();
     // 恢复本地聊天记录（服务层幂等，只会真正加载一次）。
     // 放在这里而不是等「开始共享」—— 用户不开共享也该能看到历史消息。
-    this.service.restoreChat(ctx).catch((e: Error) => {
+    // ★ 5.3.19：restoreChat 是**异步**的，它灌回历史消息之后必须再建一次 recvIndex，
+    //   否则刚打开 App 时历史文件气泡的路径查不到 → 点开提示"文件没准备好"
+    //   。上面的 refreshReceived() 跑在 restoreChat 之前，
+    //   那时聊天记录还是空的，索引里没有历史文件。
+    this.service.restoreChat(ctx).then(() => {
+      this.refreshReceived();
+    }).catch((e: Error) => {
       Log.w(TAG, `恢复聊天记录异常: ${e.message}`);
     });
     // 打开即共享，界面上不再有「开始共享」按钮
@@ -1056,7 +933,6 @@ struct Index {
     });
     this.drainShareInbox();
   }
-
 
   /**
    * ★ 5.1.79：把 ShareInbox 里待发的批次取出来，弹「选择附近设备」。
@@ -1079,7 +955,7 @@ struct Index {
     try {
       // ---- 1. 共享必须先起来 ----
       // ★ 5.1.81：原来这里直接 `if (!isRunning) { restore; toast('请稍候再试'); return; }`
-      //   ⇒ 批次无限期滞留，用户永远等不到窗口（vivi 反馈的「不弹窗」）。
+      //   ⇒ 批次无限期滞留，用户永远等不到窗口。
       //   分享场景下**用户没有第二次机会**去点「开始共享」——
       //   他是从系统分享面板点进来的，期望的是「选个设备就完事」。
       //   ⇒ 这里自己把共享起起来（startSharing 幂等，已在跑直接返回）。
@@ -1093,7 +969,7 @@ struct Index {
       // ★★ 5.1.84 重写。5.1.83 这里是「阻塞等设备」：
       //   `sharePickVisible = true` **只写在 `devices.length > 0` 的分支里**，
       //   于是「附近一台设备都没有」时循环 6 次（约 5.4s）走完 ⇒ restore + toast 走人，
-      //   **弹窗从头到尾没开过** —— 这正是 vivi 反馈的
+      //   **弹窗从头到尾没开过** —— 现象就是
       //   「局域网没有其他设备时，应用里不会弹出分享框」。
       //
       //   正确逻辑（用户口径）：**先弹空白分享窗，后台持续扫描**，
@@ -1207,6 +1083,7 @@ struct Index {
     if (batch === null) {
       return;
     }
+    this.stopShareScan();
     this.sharePickVisible = false;
     this.sharePaths = [];
     this.shareNames = [];
@@ -1239,6 +1116,61 @@ struct Index {
       this.transferring = false;
       // ★ 无论成败都要清中转副本：留着就是下次启动的残留。
       //   必须在 sendFiles **返回之后** —— 提前删会让 FileSource 读不到字节。
+      this.shareBatch = null;
+      ShareInbox.cleanup(batch);
+    }
+  }
+
+  /**
+   * ★ 5.3.23：外部分享 →「所有设备」群发。
+   *
+   * 组装 OutgoingFile 的口径与 sendShareTo / sendUrisGroup 完全一致，
+   * 差别只在目标是一组设备、走 service.sendFilesToGroup（并发上限 4）。
+   * 中转副本必须在 await 之后清，提前删会让 FileSource 读不到字节。
+   */
+  private async sendShareToGroup(): Promise<void> {
+    const batch: ShareBatch | null = this.shareBatch;
+    if (batch === null) {
+      return;
+    }
+    const targets: LanDevice[] = this.devices.slice();
+    if (targets.length === 0) {
+      this.toast('附近没有在线设备');
+      return;
+    }
+    this.stopShareScan();
+    this.sharePickVisible = false;
+    this.sharePaths = [];
+    this.shareNames = [];
+    this.transferring = true;
+    const files: OutgoingFile[] = [];
+    for (let i = 0; i < batch.paths.length; i++) {
+      const f: OutgoingFile = OutgoingFile.fromUri(batch.paths[i]);
+      if (f.sizeKnown) {
+        files.push(f);
+      } else {
+        Log.w(TAG, `分享文件读不到已跳过: ${batch.names[i]}`);
+      }
+    }
+    if (files.length === 0) {
+      this.transferring = false;
+      this.toast('分享的文件都读不到了');
+      this.shareBatch = null;
+      ShareInbox.cleanup(batch);
+      return;
+    }
+    this.toast(`开始群发 ${files.length} 个分享文件到 ${targets.length} 台设备`);
+    try {
+      const okCount: number = await this.service.sendFilesToGroup(targets, files);
+      this.toast(okCount > 0
+        ? `已送达 ${okCount} 台设备`
+        : `群发失败：${this.snapshot.message}`);
+    } catch (e) {
+      const err: Error = e as Error;
+      Log.e(TAG, `分享文件群发异常: ${err.message}`);
+      this.toast(`群发异常：${err.message}`);
+    } finally {
+      this.transferring = false;
       this.shareBatch = null;
       ShareInbox.cleanup(batch);
     }
@@ -1278,7 +1210,7 @@ struct Index {
    * 系统返回（返回键 / 侧滑手势）拦截。
    *
    * ⚠️ 不实现这个回调时，返回的默认行为是**退出应用** ——
-   *    多选到一半误触返回就直接回桌面，勾选全丢（vivi 2026-10-01 真机反馈）。
+   *    多选到一半误触返回就直接回桌面，勾选全丢。
    *    返回的语义应当是「先退掉最上层的临时状态」：
    *      确认弹窗 → 当「取消」结掉它；图片预览 → 关预览；多选态 → 取消多选；
    *      二维码弹窗 → 关弹窗；发文件弹窗 → 关弹窗；
@@ -1316,9 +1248,10 @@ struct Index {
     }
     if (this.pickStep > 0) {
       this.pickStep = 0;
+      this.pickAll = false;
       return true;
     }
-    // ★ 5.1.4（vivi 21:28）：「关于」弹窗也必须接住返回键。
+    // ★ 5.1.4：「关于」弹窗也必须接住返回键。
     //   此前 `onBackPress` 处理了 6 个弹窗却**漏了它**（实测命中 0 次）
     //   ⇒ 落到末尾 `return false` 交还系统 ⇒ **按返回直接退出应用到桌面**。
     //   ⚠️ 自绘弹窗（`showXxx`）必须逐个登记到这里 —— 这是本项目的固有陷阱：
@@ -1367,7 +1300,7 @@ struct Index {
     // KEYBOARD_PAD_EFFECTIVE_5030
     // 5.0.30：keyboardHeightChange 给的是「屏幕底→键盘顶」，但 padding 垫在 TabContent 上，
     // TabContent 底边本就在 tab 栏(50vp, 见 .barHeight(50)) + 底部安全条(bottomInset) 之上，
-    // 不扣这两段输入框会被多抬高一条空白（vivi 2026-10-01 截图实测）。
+    // 不扣这两段输入框会被多抬高一条空白。
     const totalVp: number = px > 0 ? this.getUIContext().px2vp(px) : 0;
     const reserved: number = 50 + this.bottomInset;
     const vp: number = px > 0 ? Math.max(0, totalVp - reserved) : 0;
@@ -1413,7 +1346,7 @@ struct Index {
       if (!ok) {
         this.toast(`自动开启失败：${this.snapshot.message}`);
       } else if (this.service.prevCrashed) {
-        // ★★ 5.1.12（vivi 22:0x「把检测到闪退的提示删除了」）：**不弹 toast**。
+        // ★★ 5.1.12：**不弹 toast**。
         //
         // 【为什么删】`run.lock` / `crash.flag` 在 `filesDir` 里，**升级 HAP 时
         //   可能被系统清理/重建** ⇒ 用户**每次升级后首次启动**都会看到这条提示。
@@ -1444,7 +1377,7 @@ struct Index {
 
   /**
    * ★ 5.1.44：加 `duration` 参数（默认 2000 保持既有调用行为不变）。
-   *   完成提示要 3 秒（vivi 需求），而浮层那条链路连续两版不可靠
+   *   完成提示要 3 秒，而浮层那条链路连续两版不可靠
    *   （`tDoneBg` 不重绘、文件名被 ellipsis 吃光）⇒ 需要这条独立通道。
    */
   private toast(msg: string, duration: number = 2000): void {
@@ -1578,6 +1511,48 @@ struct Index {
     }
   }
 
+  /**
+   * ★ 5.3.22：群发版 sendUris —— 把同一批文件发给多台设备。
+   * 组装 OutgoingFile 的口径与单发 sendUris 完全一致，差别只在最后调群发入口。
+   */
+  private async sendUrisGroup(targets: LanDevice[], uris: string[]): Promise<void> {
+    if (uris.length === 0 || targets.length === 0) {
+      return;
+    }
+    const files: OutgoingFile[] = [];
+    let skipped: number = 0;
+    for (let i = 0; i < uris.length; i++) {
+      const f: OutgoingFile = OutgoingFile.fromUri(uris[i]);
+      if (!f.sizeKnown) {
+        skipped++;
+        Log.w(TAG, `群发文件读不到已跳过: ${uris[i]}`);
+        continue;
+      }
+      files.push(f);
+    }
+    if (files.length === 0) {
+      this.toast(`所选 ${skipped} 个文件都读不到`);
+      return;
+    }
+    if (skipped > 0) {
+      this.toast(`${skipped} 个文件读不到，已跳过`);
+    }
+    this.transferring = true;
+    this.toast(`开始群发 ${files.length} 个文件到 ${targets.length} 台设备`);
+    try {
+      const okCount: number = await this.service.sendFilesToGroup(targets, files);
+      this.toast(okCount > 0
+        ? `已送达 ${okCount} 台设备`
+        : `群发失败：${this.snapshot.message}`);
+    } catch (e) {
+      const err: Error = e as Error;
+      Log.e(TAG, `群发异常: ${err.message}`);
+      this.toast(`群发异常：${err.message}`);
+    } finally {
+      this.transferring = false;
+    }
+  }
+
   // ------------------------------------------------------------------
   // 主动推送给网页端（本机 -> 浏览器）
   // ------------------------------------------------------------------
@@ -1618,7 +1593,7 @@ struct Index {
     }
     // ★★ 5.1.60 零落盘：单文件直接推授权 URI，**不再复制进沙箱**。
     //   原实现 `stageForWeb()` 会把整份文件复制到 `saveRoot/网页待下载/`
-    //   且从不清理 ⇒ 沙箱永久留一份（vivi 明确不接受）。
+    //   且从不清理 ⇒ 沙箱永久留一份。
     //   ⚠️ 多个文件仍必须复制：zip 打包（`zlib.compressFiles`）只认真实路径。
     if (files.length === 1) {
       const one: WebPushItem = new WebPushItem(files[0].uri, files[0].name);
@@ -1800,9 +1775,9 @@ struct Index {
    * 分支：
    * | 情况 | 行为 |
    * |---|---|
-   * | 已在上方胶囊选了具体设备 | 直接进「相册/文件」 |
+   * | 已在上方胶囊选了具体设备 | 直接进「相册/文件」（单发） |
    * | 只有一台在线 | 直接进「相册/文件」（目标就是它） |
-   * | 多台在线且选的是「所有设备」 | 先弹设备列表 |
+   * | 多台在线且选的是「所有设备」 | 弹设备列表，首行「所有设备」= 群发 |
    * | 没有在线设备 | 提示，不弹（发不出去） |
    */
   private openPlus(): void {
@@ -1825,22 +1800,42 @@ struct Index {
     this.pickStep = 1;
   }
 
-  /** 目标已定，进入「相册 / 文件」这一层；顺手把上方胶囊同步过去 */
-  private beginPickType(d: LanDevice): void {
-    this.pickIp = d.devIp;
-    this.pickName = d.devName.length > 0 ? d.devName : d.devIp;
-    this.chatTargetIp = d.devIp;
+  /**
+   * 目标已定，进入「相册 / 文件」这一层；顺手把上方胶囊同步过去。
+   * ★ 5.3.22：all=true 表示群发（选了「所有设备」），此时 pickIp 留空、pickName 标记群发。
+   */
+  private beginPickType(d: LanDevice, all: boolean = false): void {
+    this.pickAll = all;
+    this.pickIp = all ? '' : d.devIp;
+    this.pickName = all ? '所有设备' : (d.devName.length > 0 ? d.devName : d.devIp);
+    if (!all) {
+      this.chatTargetIp = d.devIp;
+    }
     this.pickStep = 2;
   }
 
   private closePick(): void {
     this.pickStep = 0;
+    this.pickAll = false;
   }
 
   /** 关掉弹窗并真正调起选择器。设备可能在这一步之前下线，所以要重新查一遍 */
   private async doPick(album: boolean): Promise<void> {
     const ip: string = this.pickIp;
+    const all: boolean = this.pickAll;
     this.pickStep = 0;
+    // ★ 5.3.22：群发走独立链路 —— 实时取当前在线表（不用弹窗那一刻的快照），
+    //   选完文件后一次性发给所有在线设备。
+    if (all) {
+      if (this.devices.length === 0) {
+        this.toast('当前没有在线设备，无法发送');
+        return;
+      }
+      const targets: LanDevice[] = this.devices.slice();
+      const uris: string[] = album ? await this.chooseAlbum() : await this.chooseDocuments();
+      await this.sendUrisGroup(targets, uris);
+      return;
+    }
     let d: LanDevice | null = null;
     for (let i = 0; i < this.devices.length; i++) {
       if (this.devices[i].devIp === ip) {
@@ -1902,8 +1897,18 @@ struct Index {
     this.toast('已恢复为默认设备名');
   }
 
+  /**
+   * 复制**全部**聊天记录正文。
+   *
+   * ⚠️ 5.3.16 起**界面上已没有入口**：消息页顶部那个「复制」按钮与多选态顶栏的
+   * 「复制」重复，已删除。现在复制消息统一走「长按消息 → 多选 → 复制」
+   * （`copySelectedChat`）。
+   *
+   * 这个方法**保留不删**：它是「复制全部」这一能力的唯一实现，
+   * 将来若要做「导出整段会话」之类的入口，直接复用即可，不必重写剪贴板逻辑。
+   */
   private copyChat(): void {
-    // 5.0.35：只复制消息正文，不再带用户名和时间（vivi：只需要复制消息本身）
+    // 5.0.35：只复制消息正文，不再带用户名和时间
     if (this.chat.length === 0) {
       this.toast('暂无聊天记录');
       return;
@@ -1991,17 +1996,22 @@ struct Index {
    * 设备行上的**协议版本徽章**文案。
    *
    * 取对端**广播出来的** `dataVersion`（UDP 心跳里带的那个）：
-   *   4   → V4（官方 LANShare 1.2.x / 本机）
+   *   5   → V5（LANShare-PC-Rust 2.0.0 起）
+   *   4   → V4（官方 LANShare 1.2.x/1.3.x、Qt PC、本机）
    *   3   → V3
    *   1/2 → V1 / V2
-   *   其它（含 >=5 的非官方代次）→ V?
+   *   其它（>=6 的未来代次 / 0）→ V?
    *
-   * ⚠️ 它只表示「**对端宣告**的版本」：本机出站恒为 v4，不按对端代次分流。
-   *    >=5 是已移除支持的私有代次，统一显示 V?（未知）而不是具体代次号。
+   * ⚠️ 它只表示「**对端宣告**的版本」，不代表本机用什么发。
+   *   本机出站按对端代次分流（>=5 走 v5，否则 v4），见 LanService.sendFiles。
+   *   >=6 是尚未实现的未来代次，统一显示 V?（未知）而不是具体代次号。
    *    之所以要在界面上显示：真机上「同一个 App 两个版本共存却连不上」时，
    *    第一步就是确认对端到底是谁 —— 以前只能翻日志。
    */
   private protoLabel(d: LanDevice): string {
+    if (d.dataVersion === 5) {
+      return 'V5';
+    }
     if (d.dataVersion === 4) {
       return 'V4';
     }
@@ -2017,9 +2027,9 @@ struct Index {
     return 'V?';
   }
 
-  /** 徽章底色：V4 = 主色，V3 = 灰，其余（更早代次 / 未知）= 浅灰 */
+  /** 徽章底色：V5/V4 = 主色，V3 = 灰，其余（更早代次 / 未知）= 浅灰 */
   private protoColor(d: LanDevice): string {
-    if (d.dataVersion === 4) {
+    if (d.dataVersion === 5 || d.dataVersion === 4) {
       return C_PRIMARY;
     }
     if (d.dataVersion === 3) {
@@ -2156,7 +2166,7 @@ struct Index {
     //   - autoSaveNewMedia 第一行 `if (oldCount >= this.chat.length) return;`
     //     直接 return ⇒ **自动存相册整个不执行**；
     //   - 另两个遍历旧数组 ⇒ 新消息的路径/分组没建 ⇒ **消息页不显示**
-    //     （切 TAB 触发新一轮 refresh 才补上，故 vivi 看到「要切一下才对」）。
+    //     。
     //
     // ⚠️ 闸门缓冲的前提是这个值「**只给 UI 读**、没有别的代码在同一条链上读它」。
     //   一旦有别的代码读它，就必须立即落地 —— 它是**数据源**，不是通知。
@@ -2202,7 +2212,12 @@ struct Index {
 
   /** ★ 5.0.64：原 `refreshReceived` 的真身，包在换引用闸门里跑 */
   private refreshReceivedInner(): void {
-    const list: ReceivedFile[] = ExportService.listReceived(this.service.receiveRoot);
+    const scanned: ReceivedFile[] = ExportService.listReceived(this.service.receiveRoot);
+    // ★ 5.3.20：过滤「只删记录」隐藏的文件。物理文件还在 Download 目录，
+    //   但不在文件页列表显示 —— 这正是两种删除语义的区别。
+    const list: ReceivedFile[] = this.hiddenPaths.size > 0
+      ? scanned.filter((f: ReceivedFile) => !this.hiddenPaths.has(f.path))
+      : scanned;
     // ⚠️ 5.0.66：同理**必须立即落地**。`rebuildRecvIndex(list)` 与
     //   `syncChatMediaPaths()` 都要读 `this.receivedFiles`（经 recvPathFor），
     //   进缓冲就会让它们读到旧列表 ⇒ 路径解析不出来。5.0.64 引入闸门时就带着
@@ -2211,7 +2226,7 @@ struct Index {
     // 消息页的图片缩略图靠它把「文件名」翻回「沙箱路径」（保留：气泡长按存图仍要用）
     this.rebuildRecvIndex(list);
     // 5.0.33：文件页回退「一行一个 + 48vp 小缩略图」，媒体不再单独拆宫格。⚠️ 仍**不**预热视频首帧 / 量图片比例 ——
-    //   那两套都是「刷新就把全部文件同步算一遍」，文件一多主线程被卡住（vivi 实测卡顿）。
+    //   那两套都是「刷新就把全部文件同步算一遍」，文件一多主线程被卡住。
     //   视频首帧由文件页列表项的 mediaThumb 按需解（不再整批预热），图片交给框架按需解码。
     // 气泡长按存图依赖「文件名->沙箱路径」反查；文件一变就重算（见 syncChatMediaPaths）
     this.syncChatMediaPaths();
@@ -2245,7 +2260,7 @@ struct Index {
   /**
    * 当前落盘位置说明，直接给用户看。
    *
-   * ★ 5.1.1（vivi 21:02）：追加「可点击『另存为』保存到本地」。
+   * ★ 5.1.1：追加「可点击『另存为』保存到本地」。
    *   原因：那个沙箱路径在系统「文件管理」里**根本看不到**（沙箱隔离），
    *   只报路径对普通用户等于「拿不出来」。而「另存为」是本项目**唯一的取文件通道**
    *   （文件页注释已写明），顶部说明却一个字都没提。
@@ -2258,6 +2273,11 @@ struct Index {
     const where: string = `落盘位置：${loc.length > 0 ? loc : '共享未开启'}`;
     if (this.receivedFiles.length === 0) {
       return where;
+    }
+    // ★ 5.3.17：直存下载目录成功时，文件已在「文件管理」可见，不必再强调另存为；
+    //   仍保留入口（用户可能想另存到别处），但不再把它当唯一取文件通道来提示。
+    if (loc.indexOf('/Download/') >= 0) {
+      return `${where} · 文件已可直接在「文件管理-下载」中查看`;
     }
     return `${where} · 可点击「另存为」保存到本地`;
   }
@@ -2277,7 +2297,7 @@ struct Index {
       this.toast(msg);
       return;
     }
-    // ★ 5.0.53（vivi 要求）：另存成功后**删掉沙箱副本**，不再留双份。
+    // ★ 5.0.53：另存成功后**删掉沙箱副本**，不再留双份。
     //   与「存相册后删沙箱副本」同一口径：内容已经落到应用之外了。
     const err: string | null = ExportService.deleteFile(this.service.receiveRoot, f.path);
     this.toast(err === null ? `${msg}，沙箱副本已删除` : `${msg}（沙箱副本删除失败：${err}）`);
@@ -2296,50 +2316,78 @@ struct Index {
    * 一旦删掉，用户没有任何别的途径能找回，误删代价远高于多一步确认。
    */
   private async deleteOne(f: ReceivedFile): Promise<void> {
-    const ok: boolean = await this.confirmDialog('删除文件', '删除后无法恢复', '删除', f.name);
-    if (!ok) {
+    const choice: string = await this.confirmDeleteChoice('删除文件', f.name);
+    if (choice === 'recordOnly') {
+      // ★ 5.3.20：只删记录 —— 隐藏列表项，物理文件保留在 Download 目录
+      this.hideRecordsOnly([f.path]);
+      this.toast(`已从列表移除「${f.name}」，文件仍保留在下载目录`);
+      this.refreshReceived();
       return;
     }
-    const err: string | null = ExportService.deleteFile(this.service.receiveRoot, f.path);
-    this.toast(err === null ? `已删除 ${f.name}` : err);
-    // ★ 5.1.2：删除**成功**才记账（err !== null 说明文件可能还在）。
-    if (err === null) {
-      this.markMessagesLocal(f.name, Index.HINT_LOCAL_DELETED);
+    if (choice === 'alsoFile') {
+      const err: string | null = ExportService.deleteFile(this.service.receiveRoot, f.path);
+      this.toast(err === null ? `已删除 ${f.name}` : err);
+      // ★ 5.1.2：删除**成功**才记账（err !== null 说明文件可能还在）。
+      if (err === null) {
+        this.hiddenPaths.delete(f.path);
+        this.saveHiddenPaths();
+        this.markMessagesLocal(f.name, Index.HINT_LOCAL_DELETED);
+      }
+      this.refreshReceived();
     }
-    this.refreshReceived();
+    // choice === 'cancel'：什么都不做
   }
 
   /**
-   * 清空沙箱里所有已接收的文件。
+   * 清空文件页**当前可见**的文件。
    *
-   * ⚠️ 这里刻意**不用** `receivedFiles`（列表有 40 条上限）来算要删什么，
-   * 而是重新全量扫一遍目录 —— 否则用户点「清空」只会删掉看得见的前 40 条，
-   * 剩下的继续占空间，表现得像"清空没生效"。
+   * ★★ 5.3.21：旧实现用 `ExportService.allPaths()` 全量扫磁盘，
+   *   会把之前「只删记录」隐藏、物理仍保留在 Download 目录的文件**一起删掉** ——
+   *   这违背了「只删记录＝保留文件」的语义。清空必须与文件页所见一致：
+   *   只处理 `receivedFiles`（它已是扫描结果过滤掉隐藏路径后的可见集合）。
+   *
+   * ⚠️ 也**不能**在删完后再 `hiddenPaths.clear()`：那样隐藏映射失效，
+   *   下一轮 refreshReceived 又会把之前隐藏的文件重新扫回来显示。
    */
   private async deleteAllFiles(): Promise<void> {
-    const all: string[] = ExportService.allPaths(this.service.receiveRoot);
-    if (all.length === 0) {
+    // 只取当前列表可见的文件路径（receivedFiles 已过滤隐藏项）
+    const visiblePaths: string[] = [];
+    for (let i: number = 0; i < this.receivedFiles.length; i++) {
+      visiblePaths.push(this.receivedFiles[i].path);
+    }
+    if (visiblePaths.length === 0) {
       this.toast('没有可删除的文件');
       return;
     }
-    const ok: boolean =
-      await this.confirmDialog('清空接收到的文件', '删除后无法恢复', '全部删除', `共 ${all.length} 个文件`);
-    if (!ok) {
+    const choice: string =
+      await this.confirmDeleteChoice('清空接收到的文件', `共 ${visiblePaths.length} 个文件`);
+    if (choice === 'recordOnly') {
+      // ★ 5.3.20：只删记录 —— 隐藏可见项，物理文件留在 Download 目录
+      this.hideRecordsOnly(visiblePaths);
+      this.toast(`已隐藏 ${visiblePaths.length} 条记录，文件仍保留在下载目录`);
+      this.refreshReceived();
       return;
     }
-    // ★ 5.1.11：先把**路径 → 文件名**记下来（此刻 receivedFiles 还是旧值），
-    //   删完并 refreshReceived 之后就查不到了。
-    const gonePaths: string[] = ExportService.allPaths(this.service.receiveRoot).slice();
-    const r: DeleteResult = ExportService.deleteAll(this.service.receiveRoot);
-    this.toast(r.failed === 0
-      ? `已删除 ${r.ok} 个文件`
-      : `已删除 ${r.ok} 个，失败 ${r.failed} 个（${r.firstError}）`);
-    // ★ 5.1.11：清空也要记账 —— 否则消息页气泡永远停在「点击查看」
-    //   （vivi 22:0x 反馈：单条删除会同步，清空不会）。
-    if (r.ok > 0) {
-      this.markMessagesLocalByPaths(gonePaths, Index.HINT_LOCAL_DELETED);
+    if (choice === 'alsoFile') {
+      // 逐条带路径守卫删除「可见」文件，绝不动隐藏的物理文件
+      const r: DeleteResult = ExportService.deleteFiles(this.service.receiveRoot, visiblePaths);
+      this.toast(r.failed === 0
+        ? `已删除 ${r.ok} 个文件`
+        : `已删除 ${r.ok} 个，失败 ${r.failed} 个（${r.firstError}）`);
+      // ★ 5.1.11：清空也要记账 —— 否则消息页气泡永远停在「点击查看」
+      if (r.ok > 0) {
+        this.markMessagesLocalByPaths(visiblePaths, Index.HINT_LOCAL_DELETED);
+      }
+      // ★ 5.3.21：只从隐藏集合里移除「这次真删掉的」路径（可见项本就不在隐藏集合，
+      //   这里仅作兜底）。**不 clear 整个集合** —— 隐藏文件的物理副本还在，
+      //   必须继续挡住，否则刷新后又冒出来。
+      for (let i: number = 0; i < visiblePaths.length; i++) {
+        this.hiddenPaths.delete(visiblePaths[i]);
+      }
+      this.saveHiddenPaths();
+      this.refreshReceived();
     }
-    this.refreshReceived();
+    // choice === 'cancel'：什么都不做
   }
 
   // ------------------------------------------------------------------
@@ -2431,7 +2479,7 @@ struct Index {
       this.toast(r.msg);
       return;
     }
-    // ★ 5.0.53（vivi 要求）：已保存成功的那些**删掉沙箱副本**（不再留双份）。
+    // ★ 5.0.53：已保存成功的那些**删掉沙箱副本**（不再留双份）。
     //   ⚠️ 只删 `r.savedPaths` 里的 —— 失败的那几个还没落到应用之外，删了就真没了。
     // ★ 5.1.11：批量另存也要记「已存本地」（与单条 saveAsFile 口径一致）。
     //   ⚠️ 只记**删除成功**的那些（`deleteFile` 返回 null）——
@@ -2461,23 +2509,34 @@ struct Index {
       this.toast('请先选择要删除的文件');
       return;
     }
-    const ok: boolean = await this.confirmDialog(
-      '删除选中的文件', '删除后无法恢复', '删除', `共 ${paths.length} 个文件`);
-    if (!ok) {
+    const choice: string = await this.confirmDeleteChoice(
+      '删除选中的文件', `共 ${paths.length} 个文件`);
+    if (choice === 'recordOnly') {
+      this.hideRecordsOnly(paths);
+      this.toast(`已隐藏 ${paths.length} 条记录，文件仍保留在下载目录`);
+      this.exitFileSelect();
+      this.refreshReceived();
       return;
     }
-    const r: DeleteResult = ExportService.deleteFiles(this.service.receiveRoot, paths);
-    this.toast(r.failed === 0
-      ? `已删除 ${r.ok} 个文件`
-      : `已删除 ${r.ok} 个，失败 ${r.failed} 个（${r.firstError}）`);
-    // ★ 5.1.11：批量删除同样要记账（与单条 deleteOne 口径一致）。
-    //   ⚠️ 必须在 exitFileSelect / refreshReceived **之前**——
-    //   后者会清掉 receivedFiles，「路径 → 文件名」的映射就没了。
-    if (r.ok > 0) {
-      this.markMessagesLocalByPaths(paths, Index.HINT_LOCAL_DELETED);
+    if (choice === 'alsoFile') {
+      const r: DeleteResult = ExportService.deleteFiles(this.service.receiveRoot, paths);
+      this.toast(r.failed === 0
+        ? `已删除 ${r.ok} 个文件`
+        : `已删除 ${r.ok} 个，失败 ${r.failed} 个（${r.firstError}）`);
+      // ★ 5.1.11：批量删除同样要记账（与单条 deleteOne 口径一致）。
+      //   ⚠️ 必须在 exitFileSelect / refreshReceived **之前**——
+      //   后者会清掉 receivedFiles，「路径 → 文件名」的映射就没了。
+      if (r.ok > 0) {
+        for (let i: number = 0; i < paths.length; i++) {
+          this.hiddenPaths.delete(paths[i]);
+        }
+        this.saveHiddenPaths();
+        this.markMessagesLocalByPaths(paths, Index.HINT_LOCAL_DELETED);
+      }
+      this.exitFileSelect();
+      this.refreshReceived();
     }
-    this.exitFileSelect();
-    this.refreshReceived();
+    // choice === 'cancel'：什么都不做
   }
 
 
@@ -2499,7 +2558,7 @@ struct Index {
    */
   private buildChatGroups(): void {
     // ★ 5.2.16：整体按 `timeMs` 升序（旧→新，后发送的气泡在下面）—— 聊天软件的通用排法。
-    //   5.2.8 曾改成倒序，vivi 2026-10-16 反馈「气泡也成倒序了，我需要后发送的气泡在下面」。
+    //   5.2.8 曾误改成倒序（后发送的气泡跑到上面），已改回升序。
     //   ⚠️ 组内媒体的文件名降序**不变**（那是对齐系统相册，与气泡先后是两回事）。
     //   用副本排序，不改 `this.chat`（它是接收顺序的唯一真相源）。
     const src: ChatMessage[] = this.chat.slice().sort((a: ChatMessage, b: ChatMessage): number => a.timeMs - b.timeMs);
@@ -2530,11 +2589,11 @@ struct Index {
       // ★ 5.0.56：按 3 个一行切好（只有宫格才需要 rows，非媒体组不用浪费）
       if (g.isMedia) {
         // ★ 5.2.13：组内媒体按**文件名降序**（文件名最大的在最前）。
-        //   vivi 实测：系统相册 = 「最新的在最前 + **文件名最大的在最前**」（两条都降序）；
+        //   实测：系统相册 = 「最新的在最前 + **文件名最大的在最前**」（两条都降序）；
         //   5.2.8/5.2.9 写成了升序，方向反了。
         g.msgs.sort((a: ChatMessage, b: ChatMessage): number => {
           // ★ 5.2.14：**忽略大小写**的文件名降序。
-          //   vivi 实测：相册最前面第 3 张 = `SelfieCity_20170729093156_save.jpg`；
+          //   实测：相册最前面第 3 张 = `SelfieCity_20170729093156_save.jpg`；
           //   区分大小写会把 `mmexport…`('m'=0x6D) 排在 `SelfieCity…`('S'=0x53) 前面 ⇒ 不符。
           const na: string = (this.mediaNamesOf(a)[0] ?? a.content).toLowerCase();
           const nb: string = (this.mediaNamesOf(b)[0] ?? b.content).toLowerCase();
@@ -2578,7 +2637,7 @@ struct Index {
    * ⚠️ 三个条件缺一不可：
    *   - 「不止一张」：单张走原来的文件名气泡（观感不变，风险最小）；
    *   - 「全是媒体」：混批（1 张图 + 1 个 zip）在 5.0.53 就没拆，这里也不会成组；
-   *   - 「收到的」：用户要的是「**接受的**图片和视频」（vivi 2026-10-02）。
+   *   - 「收到的」：用户要的是「**接受的**图片和视频」。
    *     自己发出去的那批点气泡只是跳文件页，没有相册语义，改成宫格没意义。
    *
    * ⚠️ 判据只看**消息本身**（`mediaNamesOf` 读 `m.files` / `m.content`），
@@ -2586,13 +2645,13 @@ struct Index {
    *   中途从宫格塌回文件名气泡（5.0.52 那个「下标塌缩」的同款病因）。
    */
   private groupAllMedia(g: ChatGroup): boolean {
-    // ★★ 5.0.77（vivi 20:43「单张不就相当于单个的宫格」）：去掉 `length < 2` 限制。
+    // ★★ 5.0.77：去掉 `length < 2` 限制。
     //
     // 【为什么要合】单张与多张是**同构**的（发送方名+时间 / 缩略图 / N张·提示），
     //   之前是两条独立代码路径，导致同一个问题要**分别修两遍**，而我接连漏掉：
     //     - 5.0.72 单张缩略图忘了改成 88 固定方框
     //     - 5.0.73 单张忘了改 `Cover` 铺满
-    //     - 5.0.77 单张**漏了「已删」角标**（vivi 20:36 反馈）
+    //     - 5.0.77 单张**漏了「已删」角标**
     //     - 单张顶部还多一句「收到文件」（宫格那边是「发送方名 + 时间」）
     //   ⇒ 从**源头**合并，比继续在两条路上打补丁可靠。
     //
@@ -2602,7 +2661,7 @@ struct Index {
     //     `chatMediaBubble` → `enterChatGroupSelect(g)`
     //   而「存相册」在**多选态底部**（`batchSaveChatToAlbum`，5.0.57 加的
     //   「存相册 (N)」）。⇒ 单张并入后，「长按 → 多选 → 底部点存相册」这条链
-    //   自动就有 —— 正是 vivi 要求的「统一」（20:43）。
+    //   自动就有 —— 单张与多张的交互由此统一。
     //
     // ⚠️ **仍然只放开「收到的」**（`incoming` 保留）：自己发出去的图**沙箱里没有**
     //   （它在对方手机上）⇒ 走宫格会显示空白；而存相册对发出方也没有意义。
@@ -2886,7 +2945,7 @@ struct Index {
   }
 
   /**
-   * ★ 5.0.57（vivi 2026-10-02）：多选态里**可存相册**的条数 —— 底部按钮上的数字。
+   * ★ 5.0.57：多选态里**可存相册**的条数 —— 底部按钮上的数字。
    *
    * ⚠️ 带缓存：多选态底部条一次渲染会问它 4 遍（按钮文案 + 配色 + enabled 各一次），
    *   每次都全量扫 `chat × chatSelected` 是 O(N²)。签名一变就重算，其余时候直接返回。
@@ -2917,7 +2976,7 @@ struct Index {
   }
 
   /**
-   * ★ 5.0.57（vivi 2026-10-02 要求）：多选态 -> 把选中的图片/视频**存进相册**。
+   * ★ 5.0.57：多选态 -> 把选中的图片/视频**存进相册**。
    *
    * 典型用途：自动存相册被取消过、或在系统相册里删掉过之后补存。
    *
@@ -2995,8 +3054,7 @@ struct Index {
    * 清空聊天记录。
    *
    * ⚠️ 必须连**本地持久化**一起清 —— 否则用户点了「清空」、看着列表空了，
-   * 下次启动历史记录又全回来了（vivi 2026-10-01 要求历史记录能保存，
-   * 那么「清空」就必须是真正的清空）。
+   * 下次启动历史记录又全回来了（历史记录会持久化保存，「清空」也必须真正清空）。
    */
   private async clearChatHistory(): Promise<void> {
     if (this.chat.length === 0) {
@@ -3105,6 +3163,94 @@ struct Index {
     }
   }
 
+  // ---- ★ 5.3.20 隐藏路径持久化（「只删记录」） ----
+  /** 从 json 恢复隐藏路径集合。坏文件 / 体积异常一律当空，不让坏数据拖住启动 */
+  private loadHiddenPaths(): void {
+    this.hiddenPaths.clear();
+    if (this.hiddenPathsFile.length === 0) {
+      return;
+    }
+    try {
+      if (!fileIo.accessSync(this.hiddenPathsFile)) {
+        return;
+      }
+      const text: string = fileIo.readTextSync(this.hiddenPathsFile, { encoding: 'utf-8' });
+      if (text.length === 0) {
+        return;
+      }
+      const arr: string[] = JSON.parse(text) as string[];
+      for (let i: number = 0; i < arr.length; i++) {
+        if (arr[i].length > 0) {
+          this.hiddenPaths.add(arr[i]);
+        }
+      }
+      Log.i(TAG, `已恢复 ${this.hiddenPaths.size} 条隐藏记录`);
+    } catch (e) {
+      Log.w(TAG, `读取隐藏记录失败: ${JSON.stringify(e)}`);
+      this.hiddenPaths.clear();
+    }
+  }
+
+  /** 隐藏路径集合落盘（同步写，条数很少，不值得异步） */
+  private saveHiddenPaths(): void {
+    if (this.hiddenPathsFile.length === 0) {
+      return;
+    }
+    let f: fileIo.File | null = null;
+    try {
+      // Set 不能直接 JSON.stringify，也不保证 Array.from 可用 —— 显式 forEach 转数组
+      const arr: string[] = [];
+      this.hiddenPaths.forEach((v: string) => { arr.push(v); });
+      f = fileIo.openSync(this.hiddenPathsFile,
+        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+      fileIo.writeSync(f.fd, JSON.stringify(arr));
+      Log.i(TAG, `隐藏记录已落盘（${arr.length} 条）`);
+    } catch (e) {
+      Log.w(TAG, `保存隐藏记录失败: ${JSON.stringify(e)}`);
+    } finally {
+      if (f !== null) {
+        try {
+          fileIo.closeSync(f);
+        } catch (x) {
+          // 已关闭，忽略
+        }
+      }
+    }
+  }
+
+  /** 把若干路径标记为「只删记录」（隐藏但不删物理文件），并落盘 */
+  private hideRecordsOnly(paths: string[]): number {
+    let added: number = 0;
+    for (let i: number = 0; i < paths.length; i++) {
+      if (!this.hiddenPaths.has(paths[i])) {
+        this.hiddenPaths.add(paths[i]);
+        added++;
+      }
+    }
+    this.saveHiddenPaths();
+    return added;
+  }
+
+  /** 文件页删除/清空的二选一确认弹窗。'cancel' | 'recordOnly' | 'alsoFile' */
+  private confirmDeleteChoice(title: string, detail: string): Promise<string> {
+    this.settleDeleteChoice('cancel');
+    this.deleteChoiceTitle = title;
+    this.deleteChoiceDetail = detail;
+    this.deleteChoiceVisible = true;
+    return new Promise<string>((resolve: (v: string) => void) => {
+      this.deleteChoiceResolve = resolve;
+    });
+  }
+
+  private settleDeleteChoice(v: string): void {
+    const r: ((v: string) => void) | null = this.deleteChoiceResolve;
+    this.deleteChoiceResolve = null;
+    this.deleteChoiceVisible = false;
+    if (r !== null) {
+      r(v);
+    }
+  }
+
   /**
    * 确认弹窗本体。
    *
@@ -3179,6 +3325,81 @@ struct Index {
       .justifyContent(FlexAlign.Center)
       .backgroundColor('rgba(0,0,0,0.45)')
       .onClick(() => this.settleConfirm(false))
+    }
+  }
+
+  /**
+   * ★ 5.3.20：文件页「删除 / 清空」的二选一弹窗。
+   *   两个选项 + 取消，明确区分「只从列表移除」与「连下载目录的文件一起删」。
+   */
+  @Builder
+  deleteChoiceDialogView() {
+    if (this.deleteChoiceVisible) {
+      Column() {
+        Column({ space: 12 }) {
+          Text(this.deleteChoiceTitle)
+            .fontSize(16)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(C_TEXT)
+            .width('100%')
+
+          if (this.deleteChoiceDetail.length > 0) {
+            Text(this.deleteChoiceDetail)
+              .fontSize(13)
+              .fontColor(C_TEXT)
+              .width('100%')
+              .wordBreak(WordBreak.BREAK_ALL)
+              .maxLines(5)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .textAlign(TextAlign.Start)
+              .padding(10)
+              .backgroundColor(C_DETAIL_BG)
+              .borderRadius(8)
+          }
+
+          Text('选择删除方式')
+            .fontSize(12)
+            .fontColor(C_SUB)
+            .width('100%')
+
+          // 只删记录：蓝色（温和）—— 文件还在下载目录
+          Button('只删除记录（文件保留在下载目录）')
+            .fontSize(13)
+            .height(40)
+            .width('100%')
+            .backgroundColor(C_PRIMARY)
+            .fontColor(Color.White)
+            .onClick(() => this.settleDeleteChoice('recordOnly'))
+
+          // 删记录和文件：红色（危险）—— 不可恢复
+          Button('删除记录和文件（不可恢复）')
+            .fontSize(13)
+            .height(40)
+            .width('100%')
+            .backgroundColor(C_DANGER_BG)
+            .fontColor(C_DANGER_FG)
+            .onClick(() => this.settleDeleteChoice('alsoFile'))
+
+          Button('取消')
+            .fontSize(13)
+            .height(36)
+            .width('100%')
+            .backgroundColor(C_NEUTRAL_BG)
+            .fontColor(C_NEUTRAL_FG)
+            .onClick(() => this.settleDeleteChoice('cancel'))
+        }
+        .width('84%')
+        .padding(20)
+        .backgroundColor(C_CARD)
+        .borderRadius(16)
+        .onClick(() => {
+        })
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor(C_MASK_BG)
+      .onClick(() => this.settleDeleteChoice('cancel'))
     }
   }
 
@@ -3802,7 +4023,7 @@ struct Index {
    *   存相册是**逐张**进行的（`autoSaveAlbumBatch` 循环里一张一张 `setAlbumIndex`），
    *   **很可能第 3 张、第 7 张先被存上，而 `msgs[0]` 那一批还没存**
    *   ⇒ 只看第 1 张的话，判据恒为「未存」⇒ 文案永远停在「点击查看」，
-   *   用户反馈「已存入相册也没有」就是这个。
+   *   现象「已存入相册也没有」就是这个原因。
    *   ⚠️ 与「已删」角标必须**逐张**判定（`mediaGoneFromAlbum(m, k)`）是同一个道理，
    *   我却在文案上偷懒只看 `msgs[0]`。
    *
@@ -3811,13 +4032,13 @@ struct Index {
    *   这样只要用户存了其中一张，提示就切到「已存入相册」，与用户直觉一致。
    */
   private bubbleHintOfGroup(g: ChatGroup): string {
-    // ★ 5.0.76（vivi 20:30 定稿）：三个分支，且**判据按优先级**
+    // ★ 5.0.76：三个分支，且**判据按优先级**
     //   1) 任一张**已删除**（存过又被删）  => `已删除`
     //   2) 任一张**已存**（有 uri）      => `已存入相册`
     //   3) 否则（都没存过）               => `长按存入相册`
     // ⚠️ 「已删除」必须**排在最前**：存过又被删之后 uri 已被清掉（点击气泡时
     //   `onFileBubbleClick` 里清），此时 part 0 为空，与「从没存过」**无法区分**
-    //   ⇒ 只看 uri 会把「全删了」误报成「长按保存到相册」（vivi 20:30 反馈）。
+    //   ⇒ 只看 uri 会把「全删了」误报成「长按保存到相册」。
     for (let i: number = 0; i < g.msgs.length; i++) {
       if (this.mediaGoneFromAlbum(g.msgs[i], 0)) {
         return this.padHint(Index.HINT_GONE, this.localStateTick);
@@ -3974,19 +4195,19 @@ struct Index {
 
   private bubbleHintOf(m: ChatMessage, mediaPath: string): string {
     // 5.0.39：已经在相册里了，就明确告诉用户「点一下是去相册」
-    // ★ 5.0.74（vivi 20:11 指定口径）：已存 → 「已存入相册，点击查看」
+    // ★ 5.0.74：已存 → 「已存入相册，点击查看」
     //   ⚠️ 仍**必须等宽**（5.0.70 的规矩）：两句字数不同 ⇒ 短的补半角空格，
     //     否则存相册瞬间又会重排闪一下。
-    // ★ 5.0.75（vivi 20:19 定稿）：未存那句补上「长按」——
+    // ★ 5.0.75：未存那句补上「长按」——
     //   用户是**长按**存相册的（不是自动弹框），文案要如实反映操作方式。
     // ★★ 5.0.76：**判据在这里** —— 5.0.74 整段重写时把它弄丢了，
-    //   导致单张气泡无论存没存都显示「长按保存到相册，点击查看」（vivi 20:30 反馈）。
+    //   导致单张气泡无论存没存都显示「长按保存到相册，点击查看」。
     // ⚠️ 教训：整段重写容易只抄「长相」漏抄「判据」—— 编译能过、行为静默错误。
     //   所以「整段重写」之后必须**回读被改方法的每一行**，而不只看新写的部分。
     //
     // ★★ 5.1.1：这里原本**只有相册状态三维、没有「是不是媒体」这一维** ⇒
     //   非媒体文件（zip/pdf/apk）必然落到「未存」分支 ⇒ 显示「长按存入相册」
-    //   （vivi 20:58 反馈）。而 5.0.77 单张并入宫格后，`chatFileBubble`
+    //   。而 5.0.77 单张并入宫格后，`chatFileBubble`
     //   这条路**只剩非媒体**，所以是 100% 必现。
     //   ⇒ 判据必须**先问「是不是媒体」**，再问相册状态。
     if (mediaPath.length === 0 || !this.isMediaName(mediaPath)) {
@@ -4133,7 +4354,7 @@ struct Index {
    *    5.0.39~5.0.51 的相册索引是 `Map<消息id, "uri|thumb">` —— **一条消息只有一个槽位**：
    *    这一批 N 张图的缩略图全写进同一个 `<消息id>.jpg`（后写覆盖前写，只剩最后一张），
    *    albumMap 也只记得最后那个 uri。
-   *    真机症状（vivi 2026-10-02）：在系统相册里删掉其中一张，**这一批全部**提示
+   *    真机症状：在系统相册里删掉其中一张，**这一批全部**提示
    *    「已删除」；点击打开的也不是缩略图显示的那张。改成 `消息id#序号` 之后，
    *    每张图各有一条 uri + 一份缩略图，互不影响。
    */
@@ -4194,7 +4415,7 @@ struct Index {
   private recvPathFor(name: string, k: number, msgTimeMs: number): string {
     // ★★ 5.1.68：拆成「精确匹配」与「退化匹配」**两个候选池**。
     //
-    // ## 为什么（vivi 2026-10-05 真机：426 张里固定残留 15 张在沙箱）
+    // ## 为什么
     //   原实现是 `f.name === name || stripDedupeSuffix(f.name) === name`，
     //   而 `stripDedupeSuffix('X(2).jpg') === 'X.jpg'`。
     //   PC 端发来的这批里**有 28 对「同名但内容相同」的文件**：
@@ -4268,8 +4489,8 @@ struct Index {
    *
    * ⚠️ 为什么必须另立一个：`mediaSrcOf` 的返回值会随「沙箱副本被删」而切换
    *    （沙箱原图 → 缓存小图）。而 ForEach 的 key 里带着它 ⇒ 一次「存相册」
-   *    就把**整屏**气泡的 key 全改掉 ⇒ 全部销毁重建、重新解码。vivi 2026-10-02
-   *    反馈的「接收完那一刻缩略图已经生成了，保存完相册又刷一遍」就是这条链
+   *    就把**整屏**气泡的 key 全改掉 ⇒ 全部销毁重建、重新解码。表现为
+   *    「接收完那一刻缩略图已经生成了，保存完相册又刷一遍」，就是这条链
    *    （三层成因里的第一、二层）。
    *    缓存文件名只由「消息 id + 媒体序号」决定（幂等），正好提供了一个
    *    **不会消失的显示身份** —— 接收时就把小图生成好，之后源恒定、key 恒定。
@@ -4295,7 +4516,7 @@ struct Index {
     // ★★ 5.0.63：**这里绝不回退沙箱原图**。
     //   5.0.61 的写法是「缓存没有就返回沙箱原图」—— 可那意味着**显示源自己会变一次**：
     //   接收瞬间显示沙箱原图 → 预生成完成后切缓存小图 ⇒ `thumbSigOf` 的 src 变了
-    //   ⇒ ForEach key 变 ⇒ 那���格销毁重建 ⇒ vivi 反馈的**第一次闪**。
+    //   ⇒ ForEach key 变 ⇒ 那一格销毁重建 ⇒ 表现为**第一次闪**。
     //   显示源只要「最终会变」，把它放进 key 就等于给闪烁开门。
     //   所以缓存没有时统一走下方兜底（可能返回空串 = 占位），源**全程只有 cache 一个值**。
     //   代价：接收瞬间空拍几十 ms（缓存生成完即出现）；换来彻底不闪。
@@ -4338,7 +4559,7 @@ struct Index {
   /**
    * ★★ 5.1.95：`jpegExifDeg()` 的**按路径记忆**。
    *
-   * 为什么必须记忆（vivi 2026-10-15 实测的 97 秒事故）：
+   * 为什么必须记忆：
    *   `thumbPlaceholderOf` 在**渲染路径**上（每个未命中缓存的气泡、每次重渲染都调），
    *   而 `jpegExifDeg` 是 `openSync` + `readSync(128KB)` 的**同步**磁盘 IO。
    *   400+ 张 × 多次重渲染 = 成百上千次同步读盘 ⇒ 主线程被占、与 `copyTo` 抢磁盘
@@ -4450,7 +4671,7 @@ struct Index {
   private maybePrefetchThumb(id: string, k: number, srcPath: string): void {
     // ★★ 5.1.96：**撤掉 5.1.94/5.1.95 的「存相册期间延后预生成」**。
     //
-    // 为什么撤（vivi 2026-10-15 两轮实测 + ui_log_5195）：
+    // 为什么撤：
     //   5.1.94 延后 ⇒ 缓存小图迟迟不存在 ⇒ 渲染路径落到 `thumbPlaceholderOf()`
     //   ⇒ 426 次 `jpegExifDeg()` 同步读盘与 `copyTo` 抢磁盘 ⇒ 首批 copyTo
     //      1.7s → **97 秒**、撞 60s 看门狗、弹两个确认框卡死。
@@ -4500,12 +4721,12 @@ struct Index {
       // ⚠️ 只补缩略图，**绝不碰相册 URI** —— 用户还没点确认框（见 setThumbOnlyBatch）
       // ★★ 5.1.66 C2b：原来这里是 `await setThumbOnly(...)` —— 每张都
       //   persistAlbumIndex + persistAlbumRot 各全量遍历 + flush
-      //   ⇒ **400 张 = 800 次全量写** ⇒ 缩略图生成时卡顿（vivi 2026-10-05 实测）。
+      //   ⇒ **400 张 = 800 次全量写** ⇒ 缩略图生成时卡顿。
       //   ⇒ 改成**只进数组**（纯内存），落盘交给 `flushThumbBatch()` 一起做。
       this.thumbIndexBatch.push(`${key}|${thumb}|${rot}`);
       // ★★ 5.0.63：**不在这里换 `albumIndex` 引用**。
       //   `albumIndex` 是 @State，换引用 = 整个消息页重渲染。原先每张图换一次
-      //   ⇒ 收 15 张闪 15 下（vivi 说的「闪一次」其实是闪一批）。
+      //   ⇒ 收 15 张闪 15 下。
       //   改成进缓冲区，由 `flushThumbBatch()` 一批只换一次。
       this.thumbBatch.add(key);
       this.thumbBatchDirty = true;
@@ -4696,7 +4917,7 @@ struct Index {
     // ★ 5.1.48：先剥 ` (n)` 再切，否则 `xxx.jpg (1)` 的 title 会变成
     //   `扫描全能王 2026-10-01 09.47`（丢了 .jpg）、ext 变成 `jpg (1)`。
     const isVideo: boolean = this.isVideoName(name);
-    // ★★ 5.1.52：title 与 ext **必须来自同一次拆分**（vivi 实测存相册失败）。
+    // ★★ 5.1.52：title 与 ext **必须来自同一次拆分**。
     //   旧代码用 `lastIndexOf('.')`：`IMG_20260929_201632.jpg.1` ⇒
     //     title='IMG_20260929_201632.jpg'（**带点，违规**）
     //     ext='1'（**非法后缀**）⇒ 系统拒绝建资产。
@@ -4777,7 +4998,7 @@ struct Index {
   }
 
   /*
-   * 5.0.50：`historyToAlbum()` 已删除 —— vivi 要求「相册里删掉的就别再偷存回去」，
+   * 5.0.50：`historyToAlbum()` 已删除 —— 相册里删掉的不应再自动写回，
    *   现在点只剩缓存缩略图的气泡只提示「该文件已从相册删除」并做应用内预览，
    *   不再自动写相册。保留此注释说明去处，避免后人以为漏了实现。
    */
@@ -4795,7 +5016,7 @@ struct Index {
   /**
    * 5.0.39：刚收到的图片/视频 -> 排进「待存相册」队列，并立刻尝试一次。
    *
-   * ⚠️ 5.0.38 为什么「1 张不弹、2 张才弹」（vivi 2026-10-02 真机反馈）：
+   * ⚠️ 5.0.38 为什么「1 张不弹、2 张才弹」：
    *    路径是从 `recvIndex` 反查的，而 `recvIndex` 只在 `refreshReceived()` 里重建，
    *    `refreshReceived()` 又只在「`transferText` 由非空变空」时触发 ——
    *    **小文件一次进度都没刷过**（transferText 全程空串）就永远不触发。
@@ -4823,7 +5044,7 @@ struct Index {
     const now: number = Date.now();
     // ★★ 5.1.65 A4：本轮入队的名字先收集，循环结束后按数量决定打日志的粒度。
     //   `logAuto` 会 emit ⇒ onSnapshot ⇒ refreshReceived ⇒ 全量扫盘 + 三个全量重算
-    //   ⇒ 426 张逐条打 = 同一秒 426 次 O(n) 重建（vivi 2026-10-05 实测卡顿真凶）。
+    //   ⇒ 426 张逐条打 = 同一秒 426 次 O(n) 重建。
     const enqueued: string[] = [];
     for (let i: number = oldCount; i < this.chat.length; i++) {
       const m: ChatMessage = this.chat[i];
@@ -4889,7 +5110,7 @@ struct Index {
    * 【要解决的病】`autoSavePending` 存的是**消息 id**，`flushAutoSave` 靠
    *   `msgById(id)` 解析路径；消息一旦被 `MAX_CHAT`（1000）上限挤出聊天列表就
    *   **再也找不到** ⇒ 永远不弹框 ⇒ 那个文件永久留在沙箱。
-   *   实证（vivi 2026-10-15，ui_log_5197）：`收到 287 项 → 聊天 762→1000 撞上限
+   *   实证：`收到 287 项 → 聊天 762→1000 撞上限
    *   → 只入队 238 项`，**287 − 238 = 49** 与「沙箱里还剩 49 张」精确吻合。
    *
    * 【口径】只收「**没有任何在聊天里的消息引用它**」的沙箱媒体文件：
@@ -5091,7 +5312,7 @@ struct Index {
    *
    * 真正的重试在 `flushAutoSave` 里（由刷新驱动）；这里只保证：
    * 同样的内容 5 秒内最多打一条。日志环只有 200 条，
-   * 一条刷屏日志会把真正的线索全部挤掉 —— vivi 2026-10-02 就是这么丢掉现场的。
+   * 一条刷屏日志会把真正的线索全部挤掉，现场就丢了。
    */
   private noteAutoSaveWaiting(): void {
     const msg: string =
@@ -5143,7 +5364,7 @@ struct Index {
    *    前提只有一条：module.json5 的 abilities 里配了 label 和 icon，
    *    否则确认框显示不出应用名。
    *
-   * 5.0.39 存完之后的两件事（vivi 2026-10-02 要求）：
+   * 5.0.39 存完之后的两件事：
    *   ① **删掉沙箱里那份** —— 相册里已经有一份，留着就是双份占空间；
    *   ② 删之前先缓存一张 320px 小图 + 记下相册 URI ——
    *      否则气泡缩略图和「点击打开相册」都失去来源。
@@ -5440,7 +5661,7 @@ struct Index {
    * ★ 5.0.54：带**超时**的 `showAssetsCreationDialog`。
    *
    * ⚠️ 为什么必须包一层：真机上它**出现过永不 settle** ——
-   *   vivi 2026-10-02 的日志里，14:53:42 提交后一句 `确认框返回` 都没有，
+   *   实际日志里，14:53:42 提交后一句 `确认框返回` 都没有，
    *   直到 14:55:31 才被 45 秒看门狗强行复位（实际钉了 108642ms）；
    *   这期间 14:54:10 收到的 3 张图**一次弹窗都没有**（闸门还关着）。
    *   超时按「本次失败」处理（**不当作取消**）：文件留在沙箱、下一轮重试，
@@ -5451,7 +5672,7 @@ struct Index {
   /**
    * ★★ 5.1.64：单次 `showAssetsCreationDialog` 的**安全文件数上限**。
    *
-   * ## 实证（vivi 2026-10-05 真机，425 张批量）
+   * ## 实证
    *   5.1.63 把 `MAX_CHAT` 从 200 提到 1000 后，426 项一次性入队 ⇒
    *   `flushAutoSave` 把 **400 个文件**塞进一次弹框 ⇒
    *   日志连续 6 次 `存相册提交 400 项` → `存相册确认框 20 秒无响应` →
@@ -5854,11 +6075,124 @@ struct Index {
   }
 
   /**
+   * ★ 5.3.19：按文件类型选 UDMF utd，让微信/QQ 等出现在分享面板里。
+   *
+   * 【为什么不能一律用 general.file】
+   *   真机实测（bm dump com.tencent.wechat / com.tencent.mqq）：
+   *   微信 ChatShareAbility 支持的 utd = image / video / composite-object /
+   *     archive / text / audio —— **没有 general.file**；
+   *   QQ 支持 object / image / video / text / directory —— **也没有 general.file**。
+   *   之前一律传 general.file ⇒ 两家都不匹配 ⇒ 分享面板里看不到它们。
+   *   按具体类型映射后即可命中。
+   *
+   *   映射取自 `ContentTypes.of()` 的 MIME 主类型。
+   */
+  private shareUtdOf(name: string): string {
+    let mime: string = ContentTypes.of(name);
+    const semi: number = mime.indexOf(';');
+    if (semi > 0) {
+      mime = mime.substring(0, semi).trim();
+    }
+    if (mime.startsWith('image/')) {
+      return 'general.image';
+    }
+    if (mime.startsWith('video/')) {
+      return 'general.video';
+    }
+    if (mime.startsWith('audio/')) {
+      return 'general.audio';
+    }
+    if (mime === 'application/zip' || mime === 'application/x-7z-compressed'
+      || mime === 'application/vnd.rar' || mime === 'application/gzip'
+      || mime === 'application/x-tar') {
+      return 'general.archive';
+    }
+    if (mime === 'application/pdf' || mime.startsWith('application/vnd.openxmlformats')
+      || mime === 'application/msword' || mime.startsWith('application/vnd.ms-')) {
+      return 'general.composite-object';
+    }
+    if (mime.startsWith('text/') || mime === 'application/json') {
+      return 'general.text';
+    }
+    // 其余（apk / 未知二进制）→ object：覆盖面最广，比 general.file 好
+    return 'general.object';
+  }
+
+  /**
+   * ★ 5.3.19：点文件气泡 → 拉起**真正的系统分享面板**。
+   *
+   * 【为什么不用 Want.sendData / viewData】
+   *   实测那两种隐式启动在这台 HarmonyOS 上都被系统映射成「打开方式」选择器，
+   *   可选应用少、而且很卡（要遍历所有匹配 Ability）。
+   *   Share Kit 的 `ShareController.show()` 才是系统分享面板（微信/蓝牙/打印…），
+   *   选择面广、启动快。
+   *
+   * 【API 位置】ShareKit 在 **hms SDK**（`@kit.ShareKit`），不在 openharmony SDK。
+   *
+   * ⚠️ 沙箱文件用 `fileUri.getUriFromPath()` 转 URI；utd 按类型映射（见 shareUtdOf）。
+   */
+  private openFileWithSystem(path: string, name: string): void {
+    const uri: string = fileUri.getUriFromPath(path);
+    const record: systemShare.SharedRecord = {
+      utd: this.shareUtdOf(name),
+      uri: uri,
+      title: name
+    };
+    const data: systemShare.SharedData = new systemShare.SharedData(record);
+    const ctx: common.UIAbilityContext =
+      this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const controller: systemShare.ShareController = new systemShare.ShareController(data);
+    controller.show(ctx, {}).then(() => {
+      Log.i(TAG, `已拉起系统分享面板：${name}`);
+    }).catch((e: BusinessError) => {
+      Log.w(TAG, `分享面板失败（${name}）：${e.code} ${e.message}`);
+      this.toast('无法拉起分享面板');
+    });
+  }
+
+  /**
+   * ★ 5.3.18：等文件的沙箱路径就绪。
+   *
+   * 【为什么需要】刚收到文件时，消息记录写入在前、`receivedFiles` 落盘登记在后，
+   *   点太快会 `recvPathFor` 拿到空串 → 误报"文件不存在"。实测确实如此。
+   *
+   * 这里做**最多 5 次 / 每次 250ms** 的短轮询（合计 1.25s）：
+   *   拿到一个真实存在的路径就回调它；一直拿不到就回调空串由调用方提示。
+   */
+  private waitFilePath(m: ChatMessage, done: (path: string, name: string) => void,
+    tries: number = 5): void {
+    const names: string[] = this.msgFileNamesOf(m);
+    for (let i = 0; i < names.length; i++) {
+      const raw: string = this.recvPathFor(names[i], i, m.timeMs);
+      if (raw.length === 0) {
+        continue;
+      }
+      try {
+        if (fileIo.accessSync(raw)) {
+          done(raw, names[i]);
+          return;
+        }
+      } catch (e) {
+        // 这一份还没落盘，继续等
+      }
+    }
+    if (tries <= 1) {
+      done('', names.length > 0 ? names[0] : m.content);
+      return;
+    }
+    setTimeout(() => {
+      this.waitFilePath(m, done, tries - 1);
+    }, 250);
+  }
+
+  /**
    * 点一下「收到文件」气泡。
    *
-   * 5.0.39（vivi 要求）：已经存进相册的图/视频 -> **直接跳系统相册**；
-   *   还没存的（用户当时点了取消 / 自动存关着）-> 走原来那条应用内预览；
-   *   其余（非媒体、或文件找不着）-> 跳「文件」页。
+   * 5.3.18：收到文件 → **直接用系统应用打开**（打不开就让系统弹应用选择）。
+   *   · 已存相册的图/视频 → 仍跳系统相册（那是用户指定的落点）；
+   *   · 未存相册的图/视频 → 应用内预览（缩放/播放体验比系统更贴合本 App）；
+   *   · 其余非媒体文件（zip/pdf/apk…）→ 用系统应用打开；
+   *   · 实在拿不到沙箱路径 → toast 提示（不再跳文件页）。
    */
   private onFileBubbleClick(m: ChatMessage): void {
     // ★ 5.0.52：全部按**每一张图**记账（key = `消息id#媒体序号`）。
@@ -5868,7 +6202,7 @@ struct Index {
     if (album.length > 0) {
       // 5.0.49：先确认相册里那份**还在**。
       //   用户可能已经在系统相册里把它删了 —— 那时直接 startAbility 会跳进
-      //   一个**空白相册页**，而且没有任何提示（vivi 2026-10-02 反馈）。
+      //   一个**空白相册页**，而且没有任何提示。
       if (this.albumAssetAlive(album)) {
         this.openInGallery(album);
         return;
@@ -5898,7 +6232,7 @@ struct Index {
       this.openMediaPreview(src, m.content, key0);
       return;
     }
-    // 5.0.50（vivi 要求）：**不再自动补存相册**。
+    // 5.0.50：**不再自动补存相册**。
     //   5.0.45 这里会把「只剩缓存缩略图」的图悄悄存回相册 ——
     //   用户在系统相册里删掉之后再点，它就被偷偷存回来了，等于删不掉。
     //   现在统一：只提示 + 用缓存小图在应用内看，绝不再写相册。
@@ -5908,7 +6242,35 @@ struct Index {
       this.openMediaPreview(thumb, m.content, key0);
       return;
     }
-    this.openFileTab();
+    // ★ 5.3.18：非媒体（zip/pdf/apk/doc…）→ 拉起系统分享页。
+    //   用 waitFilePath 短等一下：刚收到文件时落盘登记可能比消息记录慢半拍，
+    //   直接查会误报"文件不存在"。
+    this.waitFilePath(m, (path: string, name: string) => {
+      if (path.length > 0) {
+        this.openFileWithSystem(path, name);
+        return;
+      }
+      // ★ 5.3.19：找不到文件时按本地状态给**准确**提示，别一律说"没准备好"
+      //   。
+      const state: string = this.service.localStateOf(m.id);
+      if (state === '已删除') {
+        this.toast('文件已删除');
+      } else if (state === '已存本地') {
+        // 另存为成功时沙箱副本会被删掉（5.0.53 口径），这里如实说明
+        this.toast('文件已另存到本机，请在保存位置查看');
+      } else {
+        this.toast('文件还没准备好，请稍后再试');
+      }
+    });
+  }
+
+  /**
+   * ★ 5.3.18：一条文件消息涉及的全部文件名（单文件 1 个、多文件 N 个）。
+   * `m.files` 是「\n 分隔」的全部名字，空时退回 `m.content`。
+   */
+  private msgFileNamesOf(m: ChatMessage): string[] {
+    const rows: string[] = Index.splitFileNames(m.files);
+    return rows.length > 0 ? rows : [m.content];
   }
 
   /** ★ 5.1.93：切「文件」页的列表刷新 —— 存相册进行中延后。 */
@@ -5985,7 +6347,7 @@ struct Index {
     // ★ 5.0.52：两个信号**都失败**时，**只有「明确不存在」(13900002) 才算真删了**。
     //   ⚠️ 5.0.51 把「都失败」一律判删除 —— 真机上 `showAssetsCreationDialog` 给的是
     //   **写授权** URI，读它可能因权限失败（≠ 文件不存在），于是**每一张图**都被
-    //   谎报「已从相册删除」（vivi 2026-10-02：「删掉第一张后所有图片都提示已删除」）。
+    //   谎报「已从相册删除」。
     //   宁可像 5.0.50 那样「判定不出来就照常跳相册」，也不要谎报删除。
     //   原始错误码照旧写进 UI 日志 —— 下一轮真机日志就能给出平台真相。
     const gone: boolean = codes.indexOf('stat=13900002') >= 0
@@ -6004,7 +6366,7 @@ struct Index {
    * 为什么需要：这一秒我们刚把字节写进去，资产**必然存在**。
    *   此刻 `albumAssetAlive(uri)` 若判「不存在」，那唯一解释就是**探针本身不可信**
    *   （媒体 URI 是写授权，读它可能一律失败）—— 从此不再采信它的「已删除」结论，
-   *   否则会把**每一张图**都谎报成「已从相册删除」（vivi 2026-10-02 报的正是这个）。
+   *   否则会把**每一张图**都谎报成「已从相册删除」。
    * ⚠️ 单向翻：只允许 可信 -> 不可信；绝不因为某次「说还在」就恢复 ——
    *   说还在也可能是错误兜底，不构成探针有效的证据。
    */
@@ -6060,7 +6422,7 @@ struct Index {
    * 把文件名压成系统允许的相册 title（非法字符统一换成下划线）。
    *
    * ★★ 5.0.54：**`title` 里绝不能带 `.`** —— 它的语义是「不含后缀的文件名」，
-   *   带点的 title 会让系统**建不出资产**。真机证据（vivi 2026-10-02）：
+   *   带点的 title 会让系统**建不出资产**。真机证据：
    *   一次提交 4 个只回来 2 个 URI，而挂掉的恰好就是两个 title 带点的
    *   （`screenshot_..._com.fgsqw.lanshare`、`扫描全能王 2026-09-22 22.33`），
    *   另两个不带点的正常 —— 4 个里挂 2 个，与「4 张只成功 2 张」**逐个对上**。
@@ -6418,7 +6780,7 @@ struct Index {
                     this.imgPinchBase = 2.5;
                   }
                 }),
-              // 长按存相册（vivi 2026-10-01：「点开图片后长按就能选择保存到相册」）。
+              // 长按存相册。
               // 与捏合/拖动/双击并列在 Parallel 组里：长按时手指不动，
               // PanGesture 的 distance:6 不会触发，互不打架。
               LongPressGesture({ repeat: false, duration: 400 })
@@ -6503,7 +6865,7 @@ struct Index {
       //    网址用 `layoutWeight(1)` 只能拿到「剩余宽度」——
       //    360vp 屏上两个按钮吃掉约 130vp，留给 `http://192.168.x.x:5856`
       //    这种 26 字符的地址只剩 ~200vp，直接被省略号截断
-      //    （vivi 2026-10-01 真机：「首页的网址显示不全了」）。
+      //    。
       //    现在把按钮上移到标题行、网址自己一行铺满整宽，任何常规地址都放得下。
       Row({ space: 8 }) {
         Text('访问地址')
@@ -6799,7 +7161,7 @@ struct Index {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
-              // 协议版本徽章（V1~V4 / V?）—— 真机上排查「谁是谁」的第一眼依据
+              // 协议版本徽章（V1~V5 / V?）—— 真机上排查「谁是谁」的第一眼依据
               // ★ 5.1.86：抽成 protoBadge，与消息页/分享窗/加号菜单共用同一实现
               this.protoBadge(d, 10)
             }
@@ -7050,24 +7412,10 @@ struct Index {
                     // 单行操作只在普通态露出。多选态下批量操作在底部条，
                     // 行内不再有按钮 —— 点行任意位置即可勾选。
                     if (!this.fileSelectMode) {
-                      // 推给网页端：文件已经在沙箱里，不用复制，直接通知浏览器来取
-                      Button('发到网页')
-                        .fontSize(12)
-                        .height(30)
-                        .padding({ left: 10, right: 10 })
-                        .backgroundColor('#E8F0FE')
-                        .fontColor(C_PRIMARY)
-                        .onClick(() => this.pushOneToWeb(f))
-
-                      Button('另存为')
-                        .fontSize(12)
-                        .height(30)
-                        .padding({ left: 12, right: 12 })
-                        .backgroundColor(C_PRIMARY)
-                        .fontColor(Color.White)
-                        .onClick(() => this.saveAsFile(f))
-
-                      // 单条删除（vivi 2026-10-01：「把文件页的删除按钮加回来」）。
+                      // ★ 5.3.19：移除单条「发到网页」按钮。pushOneToWeb 方法保留备用。
+                      // ★ 5.3.18：直存下载目录已成功，文件在「文件管理-下载」可见，
+                      //   移除单条「另存为」按钮。saveAsFile 方法保留备用。
+                      // 单条删除。
                       // 长按多选仍然保留 —— 删一个用这个、删一批用多选，两条路都通。
                       // ⚠️ 它落在**第二行**（元信息那一行）的右侧：文件名独占第一行，
                       //    所以第三个按钮不会再像 5.0.12 那样把文件名挤扁。
@@ -7112,7 +7460,7 @@ struct Index {
             //   病根：`thumbTick++` 是「每图一次」（量比例 / 出图 / 视频首帧），
             //   key 里带着它 ⇒ 每张图生成/测量都会让**全部** 426 行的 key 改变 ⇒
             //   ForEach **整表销毁重建** ⇒ 400 张 ≈ 17 万次行构造。
-            //   症状正是 vivi 报的「停在文件页缩略图一直不停刷新、切过去卡住」。
+            //   症状就是「停在文件页缩略图一直不停刷新、切过去卡住」。
             // ⚠️ 同款病 5.0.61 已在**消息页**用 `thumbSigOf` 修过（见其注释），
             //   当时**文件页漏改**了，这里补上。
             // ⚠️ 下面两行**只读不拼进 key**：读它们是为了建立 @State 依赖
@@ -7131,14 +7479,8 @@ struct Index {
       // ---------------- 多选态底部操作条 ----------------
       if (this.fileSelectMode) {
         Row({ space: 10 }) {
-          Button(this.fileSelected.length > 0 ? `另存为 (${this.fileSelected.length})` : '另存为')
-            .fontSize(14)
-            .height(38)
-            .layoutWeight(1)
-            .backgroundColor(this.fileSelected.length > 0 ? C_PRIMARY : '#C8C8C8')
-            .fontColor(Color.White)
-            .enabled(this.fileSelected.length > 0)
-            .onClick(() => this.batchSaveSelected())
+          // ★ 5.3.18：直存下载目录已成功，移除批量「另存为」按钮。
+          //   多选态现在只留「删除」；batchSaveSelected 方法保留备用。
           Button(this.fileSelected.length > 0 ? `删除 (${this.fileSelected.length})` : '删除')
             .fontSize(14)
             .height(38)
@@ -7151,7 +7493,7 @@ struct Index {
         .width('100%')
         .padding({ left: 16, right: 16, top: 8, bottom: 12 })
       } else {
-        Text('列表最多显示最近 1000 个；长按文件可多选，批量保存 / 删除')
+        Text('列表最多显示最近 1000 个；长按文件可多选后删除')
           .fontSize(11)
           .fontColor('#AAAAAA')
           .width('100%')
@@ -7271,7 +7613,7 @@ struct Index {
         }
         // 发出消息（右侧气泡）显示本机名，收到消息（左侧气泡）显示对端名。
         // ⚠️ 之前无脑用 m.peerName：发出时 peerName 被填成了接收方设备名，
-        // 于是自己发的消息气泡上挂着对方名字（vivi 2026-09-30 反馈）。
+        // 于是自己发的消息气泡上挂着对方名字。
         Text(`${m.incoming ? m.peerName : (this.snapshot.deviceName.length > 0 ? this.snapshot.deviceName : '我')} ${fmtTime(m.timeMs)}`)
           .fontSize(10)
           .fontColor(C_SUB)
@@ -7321,7 +7663,7 @@ struct Index {
               this.toggleChatSelect(m.id);
               return;
             }
-            // 普通态：长按进入多选（vivi 2026-10-01：消息页长按气泡多选删除）
+            // 普通态：长按进入多选
             this.clickMuteUntil = Date.now() + 800;
             this.enterChatSelect(m.id);
           })
@@ -7353,7 +7695,7 @@ struct Index {
 
   /**
    * ★ 5.0.55：宫格气泡 —— 同一次接收的多张图片/视频，一个气泡里多缩略图，
-   * **不显示文件名**（vivi 2026-10-02 要求）。
+   * **不显示文件名**。
    *
    * 结构与 `chatBubble` 同构（Row + Blank 顶开、左/右对齐、多选勾选圆、
    * 长按进多选），只是中间从「文件名」换成「缩略图宫格」。
@@ -7493,7 +7835,7 @@ struct Index {
   private static readonly THUMB_FLUSH_DELAY_MS: number = 150;
 
   private static GRID_SIDE: number = 88;
-  // ★ 5.0.76：气泡底部提示的**三个文案**（vivi 20:30 定稿）
+  // ★ 5.0.76：气泡底部提示的**三个文案**
   /** 已存入系统相册（点击可跳系统相册，文案不再写「点击查看」——存了之后跳的是相册） */
   private static readonly HINT_IN_ALBUM: string = '已存入相册';
   /** 还没存：提示用户长按气泡触发保存 */
@@ -7522,7 +7864,7 @@ struct Index {
   /** 存过、但已被用户在系统相册里删掉 */
   private static readonly HINT_GONE: string = '已删除';
   /** ★ 5.1.1：**非媒体文件**（zip / pdf / apk…）的唯一合理提示。
-   *  它们既没有缩略图、也存不进相册 ⇒ 说「长按存入相册」是错的（vivi 20:58 反馈）。 */
+   *  它们既没有缩略图、也存不进相册 ⇒ 说「长按存入相册」是错的。 */
   private static readonly HINT_FILE: string = '点击查看';
   /** ★ 5.1.6：视频文件的文件名徽标（宫格那支走 `mediaThumbFixed` 已有 ▶ 角标，
    *  但**沙箱缩略图缺失时**视频会落到 `chatFileBubble` 的文件名分支 ⇒ 补这个徽标）。 */
@@ -7537,7 +7879,7 @@ struct Index {
     Index.HINT_IN_ALBUM.length, Index.HINT_NOT_YET.length,
     Index.HINT_GONE.length, Index.HINT_FILE.length,
     Index.HINT_LOCAL_SAVED.length, Index.HINT_LOCAL_DELETED.length);
-  /** ★ 5.0.56：每行**恒定**这么多个（vivi 2026-10-02 明确要求「固定每行 3 个」） */
+  /** ★ 5.0.56：每行**恒定**这么多个 */
   private static GRID_COLS: number = 3;
   /** ★ 5.2.16：折叠态最多显示几行（3 行 x 3 列 = 9 宫格）；超过才出「展开 / 收起」按钮 */
   private static GRID_COLLAPSED_ROWS: number = 3;
@@ -7562,7 +7904,7 @@ struct Index {
   chatMediaGrid(g: ChatGroup) {
     // ★ 5.0.56：`Column{ Row{…} }` —— 每行**恒定 3 个**（分行在 `ChatGroup.rows` 里切好）。
     //   不再用 `Flex(wrap)`：它的换行取决于元素宽度，而格子宽度此前是等比的，
-    //   于是「一行几个」飘忽不定（vivi 2026-10-02 实测反馈）。
+    //   于是「一行几个」飘忽不定。
     //   现在外框固定 + 分行固定 ⇒ 与图片比例彻底无关。
     Column({ space: Index.GRID_GAP }) {
       // ★ 5.2.17：这里**直接读 @State**（不是读参数）⇒ gridExpandTick 一变
@@ -7699,10 +8041,10 @@ struct Index {
    */
   @Builder
   chatFileBubble(m: ChatMessage, mediaPath: string, isVideo: boolean) {
-    // ★★ 5.0.74（vivi 20:11）：整段重写成**竖排**，让提示行落到**左下角**、
+    // ★★ 5.0.74：整段重写成**竖排**，让提示行落到**左下角**、
     //   与宫格 `chatMediaBubble` 的位置一致。
     // ⚠️ 取舍变更说明：5.0.35 当初改成**横排**（左图右名）是为了「像文件页那样矮」，
-    //   现在按 vivi 要求让位给「与宫格一致」—— **不是回退**。
+    //   现在改为「与宫格一致」—— **不是回退**。
     // ⚠️ 为什么整段重写而不是「往 Row 里再插一层 Column」：插入法要同时维护
     //   上下两层的收尾括号，dry-run 里实测**结构就错乱了**（留下裸 `{`）。
     //   改层级结构时，**整段重写比插入更可控**（5.0.72 已栽过一次：
@@ -7765,7 +8107,7 @@ struct Index {
             .width('100%')
             .alignItems(VerticalAlign.Center)
           } else {
-            // ★ 5.0.55（vivi 2026-10-02）：非媒体文件（zip / pdf / apk…）没有缩略图，
+            // ★ 5.0.55：非媒体文件（zip / pdf / apk…）没有缩略图，
             //   文件名是**唯一**标识，必须保留。
             //   ⚠️ 5.0.50：文件名**必须**带宽度上限 —— 长文件名单行摊开会画出气泡背景之外。
             Text(m.content)
@@ -7788,19 +8130,10 @@ struct Index {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .constraintSize({ maxWidth: '100%' })
         }
-        if (m.incoming && !this.chatSelectMode) {
-          // ★ 5.0.74：与宫格**同款** —— `N 张/个 · 提示`，落在**左下角**。
-          //   只有「收到的」才给入口：收到的文件落在沙箱里，系统「文件管理」看不到，
-          //   不指路用户就找不到。自己发出去的原文件还在用户手上，不需要跳。
-          // ★ 5.1.1：改由 bubbleFooterText 统一拼 —— 非媒体不帶「N 张」，
-          //   也不再误报「长按存入相册」（它存不进相册）。
-          Text(this.bubbleFooterText(m, mediaPath))
-            .fontSize(10)
-            .fontColor(C_PRIMARY)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .constraintSize({ maxWidth: '100%' })
-        }
+        // ★ 5.3.18：删掉「点击查看」提示行。
+        //   现在点整个气泡直接用系统应用打开文件，无需任何文字引导。
+        //   （`bubbleFooterText` / `HINT_FILE` 等保留不删，宫格气泡仍在用；
+        //     只是单文件气泡这一处不再渲染那行。）
       }
       // 5.0.36：不再 `layoutWeight(1)` 撑满 —— 气泡按内容自适应收缩。
       // 5.0.50：`maxWidth: '100%'` 把外层的 88% 上限**透传**给内部文本。
@@ -7830,7 +8163,7 @@ struct Index {
    *
    * 【为什么】5.0.72 给 `mediaThumb` 加了 `fixedSquare`（容器恒 88×88 正方形），
    * 但图片本身仍是 `ImageFit.Contain` —— 等比**完整**显示、**留白**。
-   * 容器变成正方形后留白反而更明显（vivi 20:04 反馈「没有铺满图框」）。
+   * 容器变成正方形后留白反而更明显。
    * 宫格 `mediaThumbFixed` 用的是 `ImageFit.Cover`（等比**铺满** + 居中裁切），
    * 所以「多张图片正常」。
    *
@@ -7847,12 +8180,12 @@ struct Index {
   /**
    * ★ 5.0.74：气泡底部提示行的**数量 + 单位**（单张气泡用）。
    *
-   * vivi 20:11：「也写上 1 张，视频写成 1 个」⇒ **视频的单位是「个」不是「张」**。
+   * 计数文案：单张写「1 张」，视频写「1 个」⇒ **视频的单位是「个」不是「张」**。
    * 判据用 `msgIsVideo(m)`（从**消息本身**判断，不看显示源的扩展名 ——
    * 视频的缓存封面是普通 `.jpg`，看路径会把视频误判成图片）。
    *
    * ⚠️ 宫格那行目前恒用「张」（`${g.msgs.length} 张`）。一批里混了视频时
-   * 单位会不准 —— 那是**既有行为**，本轮只按 vivi 的要求改单张，
+   * 单位会不准 —— 那是**既有行为**，本轮只改单张，
    * 不擅自扩大范围（避免又一次「改了没问」）。
    */
   private bubbleCountText(m: ChatMessage): string {
@@ -7872,12 +8205,12 @@ struct Index {
   /**
    * 气泡里的缩略图。
    *
-   * ★★ 5.0.72（vivi 2026-10-02）：`fixedSquare` = true 时**容器恒为
+   * ★★ 5.0.72：`fixedSquare` = true 时**容器恒为
    * `maxSide × maxSide` 正方形**，与宫格 `mediaThumbFixed` 同款；
    * 图片本身仍走 `autoResize(true)` 等比下采样 + `Contain` ⇒ **不变形**。
    *
    * ⚠️ 为什么单张气泡要这样：此前 `chatFileBubble` 传的是 `48`
-   *   （5.0.34 定的「与文件页一致的小缩略图」），vivi 反馈「很小窗口」，
+   *   （5.0.34 定的「与文件页一致的小缩略图」），尺寸过小，
    *   要求**与宫格格框一样大** ⇒ 改传 `GRID_SIDE`（88）。
    * ⚠️ 比例表（`mediaRatio`）缺失时 `thumbW/thumbH` 会退回「正方形 maxSide」，
    *   所以**固定方框**反而更稳：框恒定 ⇒ 只有图片内容随比例变，不会跳动。
@@ -7892,11 +8225,11 @@ struct Index {
         .fontColor('#AAAAAA')
       if (isVideo && this.isVideoName(path)) {
         if (this.hasVideoThumb(path)) {
-          // ★ 5.0.72：视频图框也固定（vivi 诉求③）
+          // ★ 5.0.72：视频图框也固定
           Image(this.videoThumbOf(path) as image.PixelMap)
             .width(this.boxSide(path, maxSide, fixedSquare))
             .height(this.boxSideH(path, maxSide, fixedSquare))
-            // ★ 5.0.73：固定方框时铺满（vivi 反馈「视频图框也没铺满」）
+            // ★ 5.0.73：固定方框时铺满
             .objectFit(this.mediaFitOf(fixedSquare))
             .autoResize(true)
         }
@@ -7933,7 +8266,7 @@ struct Index {
    *
    * 与 `mediaThumb` 的唯一区别：外框恒为 `side × side` **正方形**，
    * 图片 `Cover`（等比放大到覆盖 + **居中裁切**）填满框内，等价于
-   * CSS `object-fit: cover; object-position: center`（vivi 2026-10-02 明确要求）。
+   * CSS `object-fit: cover; object-position: center`。
    *
    * ⚠️ 为什么必须固定外框：宫格要「每行恒定 3 个」就必须让**每个格子的占地一致**；
    *   而等比框（横 88×44 / 竖 44×88）会让一行的个数随图片比例飘 —— 真机实测正是如此。
@@ -7950,7 +8283,7 @@ struct Index {
       // ★ 5.1.7：占位文字**只在「没有图」时显示**。
       //   ⚠️ 原写法是**无条件**显示（靠「写在 Stack 第一个子项 = 最低层」想让它被
       //     盖住），但 `Stack` 的三个子项**都没写 `align`、全部居中且完全重叠** ⇒
-      //     图片铺满方框后**必然把它盖住**（vivi 21:44 反馈「视频文字被缩略图盖住了」）。
+      //     图片铺满方框后**必然把它盖住**。
       //   ⇒ 现在把「视频/图片」**限定为占位语义**（图还没解出来时的样子），
       //     视频的区分**交给 ▶ 角标**（它写在最后 = 最上层，一直可见）。
       //   ★ 语义也更干净：这两个字本来就是「占位」，不是「类型标签」。
@@ -7963,7 +8296,7 @@ struct Index {
         if (isVideo && this.isVideoName(path)) {
           if (this.hasVideoThumb(path)) {
             Image(this.videoThumbOf(path) as image.PixelMap)
-              // ★ 5.0.57：直接撑满方框 + `Cover` 居中裁切（vivi：把框铺满）
+              // ★ 5.0.57：直接撑满方框 + `Cover` 居中裁切
               .width(side)
               .height(side)
               .objectFit(ImageFit.Cover)
@@ -7971,7 +8304,7 @@ struct Index {
           // ★★ 5.1.8：▶ 角标**移走了**（到 Stack 末尾）——
           //   它原先被包在 `if (path.length > 0)` 里，而 `chatMediaGrid` 传的是
           //   `mediaThumbSrcOf(m, 0)`，**缓存小图未生成时为空串** ⇒ 整块跳过
-          //   ⇒ **连播放按钮都看不到、只剩一个空白灰框**（vivi 21:4x 反馈）。
+          //   ⇒ **连播放按钮都看不到、只剩一个空白灰框**。
         } else {
           Image(this.imageUri(path))
             .width(side)
@@ -7982,7 +8315,7 @@ struct Index {
             // ★ 5.0.59b：改用 `autoResize(true)`，**不要用 `sourceSize`**。
             //   ① `sourceSize` 是**解码尺寸** —— 旧写法给正方形 `{side*2, side*2}`
             //      等于在**解码阶段**就把图压成正方形，`Cover` 拿到的已是方图、
-            //      无从裁切，只能原样铺满 ⇒ **拉伸变形**（vivi 真机眼睛确认）。
+            //      无从裁切，只能原样铺满 ⇒ **拉伸变形**。
             //   ② 改成「等比 `sourceSize`」方向对但不稳：它依赖 `mediaRatio` 比例表，
             //      而比例表靠 `ensureMediaRatio()` 读**沙箱文件**量 —— 自动存相册会删
             //      沙箱副本 ⇒ 量不出来 ⇒ 退回 1（正方形）⇒ **又拉伸**。
@@ -7999,7 +8332,7 @@ struct Index {
       //   ⚠️ 放**Stack 最后一个子项** ⇒ 在最上层，不会被 Image 盖住（5.1.7 的教训）。
       //   ⚠️ 半透明黑底衬：白字在浅色封面上几乎看不见（图片都铺满方框）。
       if (isVideo) {
-        // ★ 5.1.9：文字角标（vivi「播放按钮不太好看，改成文字显示」）。
+        // ★ 5.1.9：文字角标。
         //   ⚠️ **挪到左下角**：用一层 `Stack({alignContent})` 定位 ——
         //     `Text` **没有 `.align()` 方法**（那是 `Stack` 的参数），
         //     直接写在 `Stack` 里会沿用默认居中、正好盖住封面主体。
@@ -8039,14 +8372,9 @@ struct Index {
           .fontSize(11)
           .fontColor(C_SUB)
           .layoutWeight(1)
-        Button('复制')
-          .fontSize(11)
-          .height(26)
-          .padding({ left: 10, right: 10 })
-          .backgroundColor('#EAF0FF')
-          .fontColor(C_PRIMARY)
-          .enabled(this.chat.length > 0)
-          .onClick(() => this.copyChat())
+        // ★ 5.3.16：这里的「复制」已删除 —— 与多选态顶栏那个「复制」重复。
+        //   现在复制消息只有一条路径：长按消息进多选 → 顶栏「复制」（copySelectedChat）。
+        //   顶部只留「清空」。
         Button('清空')
           .fontSize(11)
           .height(26)
@@ -8137,7 +8465,7 @@ struct Index {
       // ---------------- 消息多选态底部操作条 ----------------
       if (this.chatSelectMode) {
         Row({ space: 10 }) {
-          // ★ 5.0.57（vivi 2026-10-02）：多选态加「存相册」—— 补存那些
+          // ★ 5.0.57：多选态加「存相册」—— 补存那些
           //   自动存相册被取消过 / 在系统相册里删掉过的图片视频。
           //   ⚠️ 数量用 `chatAlbumCount()`（只数**可存**的），不用 `chatSelected.length` ——
           //      否则用户选了 3 条（1 张图 + 2 条文本）时按钮会说「存相册 (3)」，是错的。
@@ -8180,10 +8508,10 @@ struct Index {
             this.sendChat();
           })
         // 加号菜单：选中目标设备后可从此发相册 / 文件。
-        // 放在输入框右侧（vivi 2026-09-30 要求），点开弹出选择，替代原独立的「相册/文件」行。
+        // 放在输入框右侧，点开弹出选择，替代原独立的「相册/文件」行。
         // ⚠️ 用 ButtonType.Normal + flexShrink(0)：
         //   1) Normal 不会被 Capsule 默认样式在靠右贴边时把"+"字形裁掉
-        //      （vivi 2026-09-30 反馈"加号显示不全"的根因之一）；
+        //      ；
         //   2) 菜单 placement 设 BottomEnd，从按钮右边缘向左展开，避免弹出菜单超出屏幕右侧被切。
         Button('+', { type: ButtonType.Normal })
           .width(44)
@@ -8197,7 +8525,7 @@ struct Index {
           .flexShrink(0)
           .enabled(!this.transferring && this.service.isRunning)
           // ⚠️ 这里用 onClick 而不是 bindMenu：多台设备在线时要先弹「发给谁」，
-          //    菜单是静态的做不到按设备数量分叉（vivi 2026-10-01 要求）。
+          //    菜单是静态的做不到按设备数量分叉。
           .onClick(() => {
             this.openPlus();
           })
@@ -8500,12 +8828,49 @@ struct Index {
           .alignItems(VerticalAlign.Center)
 
           if (this.pickStep === 1) {
-            Text('文件一次只能发给一台设备（不支持群发）')
+            Text(this.devices.length >= 2
+              ? '选择一台，或选「所有设备」一次群发'
+              : '选择发送设备')
               .fontSize(11)
               .fontColor(C_SUB)
               .width('100%')
 
             List({ space: 8 }) {
+              // ★ 5.3.22：≥2 台在线才给「所有设备」行（照 Android：只有一台时
+              //   这一行与设备行等价，留着只是多一次误点）
+              if (this.devices.length >= 2) {
+                ListItem() {
+                  Row({ space: 10 }) {
+                    Column({ space: 2 }) {
+                      Row({ space: 6 }) {
+                        Text('所有设备')
+                          .fontSize(15)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(C_PRIMARY)
+                        Text(`群发 ${this.devices.length} 台`)
+                          .fontSize(10)
+                          .fontColor(Color.White)
+                          .backgroundColor(C_PRIMARY)
+                          .borderRadius(8)
+                          .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                      }
+                      Text('同一批文件发给所有在线设备')
+                        .fontSize(11)
+                        .fontColor(C_SUB)
+                    }
+                    .alignItems(HorizontalAlign.Start)
+                    .layoutWeight(1)
+                  }
+                  .width('100%')
+                  .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+                  .backgroundColor('#EAF1FB')
+                  .borderRadius(10)
+                }
+                .onClick(() => {
+                  // 群发不需要具体设备，传第一个占位；all=true 时 beginPickType 忽略它
+                  this.beginPickType(this.devices[0], true);
+                })
+              }
               ForEach(this.devices, (d: LanDevice) => {
                 ListItem() {
                   Row({ space: 10 }) {
@@ -8662,6 +9027,39 @@ struct Index {
                       .justifyContent(FlexAlign.Center)
                     } else {
                       List({ space: 8 }) {
+                        // ★ 5.3.23：≥2 台在线才给「所有设备」行（与文件页口径一致）
+                        if (this.devices.length >= 2) {
+                          ListItem() {
+                            Row({ space: 10 }) {
+                              Column({ space: 2 }) {
+                                Row({ space: 6 }) {
+                                  Text('所有设备')
+                                    .fontSize(15)
+                                    .fontWeight(FontWeight.Medium)
+                                    .fontColor(C_PRIMARY)
+                                  Text(`群发 ${this.devices.length} 台`)
+                                    .fontSize(10)
+                                    .fontColor(Color.White)
+                                    .backgroundColor(C_PRIMARY)
+                                    .borderRadius(8)
+                                    .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                                }
+                                Text('同一批文件发给所有在线设备')
+                                  .fontSize(11)
+                                  .fontColor(C_SUB)
+                              }
+                              .alignItems(HorizontalAlign.Start)
+                              .layoutWeight(1)
+                            }
+                            .width('100%')
+                            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+                            .backgroundColor('#EAF1FB')
+                            .borderRadius(10)
+                          }
+                          .onClick(() => {
+                            this.sendShareToGroup();
+                          })
+                        }
                         ForEach(this.devices, (d: LanDevice) => {
                           ListItem() {
                             Row({ space: 10 }) {
@@ -8779,7 +9177,7 @@ struct Index {
           }
           // 键盘弹起：内容区底部让出键盘高度，输入框正好落在键盘上沿。
           // ⚠️ 只加在 TabContent 上 —— tab 栏是 Tabs 的 bar，不吃这个 padding，
-          //    于是底栏留在屏幕底部不动（vivi 要求：不跟随键盘上移）。
+          //    于是底栏留在屏幕底部不动。
           .padding({ bottom: this.keyboardVp })
           .tabBar(this.tabBarItem('共享', 0))
 
@@ -8788,7 +9186,7 @@ struct Index {
           }
           // 键盘弹起：内容区底部让出键盘高度，输入框正好落在键盘上沿。
           // ⚠️ 只加在 TabContent 上 —— tab 栏是 Tabs 的 bar，不吃这个 padding，
-          //    于是底栏留在屏幕底部不动（vivi 要求：不跟随键盘上移）。
+          //    于是底栏留在屏幕底部不动。
           .padding({ bottom: this.keyboardVp })
           .tabBar(this.tabBarItem('消息', 1))
 
@@ -8797,7 +9195,7 @@ struct Index {
           }
           // 键盘弹起：内容区底部让出键盘高度，输入框正好落在键盘上沿。
           // ⚠️ 只加在 TabContent 上 —— tab 栏是 Tabs 的 bar，不吃这个 padding，
-          //    于是底栏留在屏幕底部不动（vivi 要求：不跟随键盘上移）。
+          //    于是底栏留在屏幕底部不动。
           .padding({ bottom: this.keyboardVp })
           .tabBar(this.tabBarItem('文件', 2))
         }
@@ -8814,10 +9212,10 @@ struct Index {
               // 列表还没挂载，忽略
             }
             // ★★ 5.1.94：**移除**切「消息」tab 的全量相册探活（5.0.75 加的）。
-            //   实证（vivi 2026-10-15 ui_log_5192b/5193）：它对 400+ 个相册 URI
+            //   实证：它对 400+ 个相册 URI
             //   逐个做同步 IO（statSync/openSync/readSync），实测**跑 16 秒**、
             //   把主线程占满 ⇒ 这期间消息 tab 完全卡死，且与存相册互相拖慢。
-            //   按 vivi 要求改成「**只在点击那张缩略图时**探活那一张」——
+            //   改成「**只在点击那张缩略图时**探活那一张」——
             //   该能力 `onFileBubbleClick()` 本来就有（点击时调 `albumAssetAlive`）。
           }
           // 切到「文件」页时刷一次 —— 可能是在别的页期间收到的文件
@@ -8842,7 +9240,7 @@ struct Index {
 
       // ---------------- 全局传输进度浮层（跨 tab）----------------
       // ★★★ 5.1.46：**完全内联**，不用 @Builder。
-      //   依据（vivi 5.1.45 实测）：`if (this.tDone)` 提到 build() 顶层后条件生效了
+      //   依据：`if (this.tDone)` 提到 build() 顶层后条件生效了
       //   （完成态的 ✓ 图标与满格白条都出现了），**但同一个 @Builder 内部的
       //   `.backgroundColor(C_DONE_OK)` 依然是蓝的** ⇒ 说明「@Builder 整体」
       //   对随状态变化的链式属性都不可靠，不只是条件分支。
@@ -8860,7 +9258,7 @@ struct Index {
                 .width(18)
                 .textAlign(TextAlign.Center)
               // ★ 5.1.51：这里原本是 5.1.50 加的**空占位**（只为了对齐），
-              //   vivi 反馈「对勾和文件名中间有一个空白」⇒ 改成显示「完成」。
+              //   「对勾和文件名中间有一个空白」⇒ 改成显示「完成」。
               //   与传输中同样是两段结构（32 宽），切态时文件名不会横向跳。
               Text('完成')
                 .width(32)
@@ -8905,14 +9303,14 @@ struct Index {
           Column({ space: 8 }) {
             Row({ space: 8 }) {
               // ★ 5.1.46 补回：5.1.45 重写时把地球（LoadingProgress）删掉了，
-              //   vivi 截图确认「传输过程中的地球也没了」。
+              //   「传输过程中的地球（加载动画）也没了」，此处补回。
               LoadingProgress()
                 .width(18)
                 .height(18)
                 .color('#FFFFFF')
               // ★★ 5.1.50：动词是**独立组件**，保证与文件名同一行。
               //   5.1.49 把它拼进 transferText，ArkUI 在空格处折行 ⇒
-              //   「接收」独占第一行、文件名被挤掉（vivi 截图）。
+              //   「接收」独占第一行、文件名被挤掉。
               //   ⚠️ 宽度**固定 32**，绝不能给 layoutWeight（那是文件名该用的）。
               if (this.tVerb.length > 0) {
                 Text(this.tVerb)
@@ -8999,6 +9397,8 @@ struct Index {
       // ---------------- 危险操作确认弹窗 ----------------
       this.confirmDialogView()
 
+      // ---------------- ★ 5.3.20 文件删除/清空二选一弹窗 ----------------
+      this.deleteChoiceDialogView()
     }
     .width('100%')
     .height('100%')

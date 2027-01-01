@@ -48,6 +48,7 @@
  * 不做用户确认弹窗。这与 Android 版默认行为一致。
  */
 import { BusinessError } from '@kit.BasicServicesKit';
+import { fileIo } from '@kit.CoreFileKit';
 import { LCmd } from '../core/LCmd';
 import { LanConfig } from '../core/LanConfig';
 import { Log } from '../core/Logger';
@@ -75,6 +76,15 @@ export class TransferReport {
   direction: string = 'send';
   /** 对端设备名 */
   peer: string = '';
+  /**
+   * ★ 5.3.22：对端 IP —— 群发时用来给每条消息气泡写正确的 peerIp。
+   *
+   * 【为什么必须自带而不是读全局】单发时 LanService 用 `transferPeerIp` 单例记目标 IP，
+   * 传输完成再写进气泡。群发并发时 N 台同时上报，全局字段会被最后一台覆盖，
+   * 于是 N 条气泡全挂到同一台设备上（串台）。让每条上报自带 peerIp 就彻底消除竞态。
+   * 单发路径也填它，但 LanService 会优先取本字段、为空才回退全局，行为不变。
+   */
+  peerIp: string = '';
   fileName: string = '';
   /**
    * 5.0.31：这一批的**全部文件名**（顺序 = 传输顺序）。
@@ -131,15 +141,31 @@ export class FileTransfer {
    *                  默认 false，所以鸿蒙侧默认也 false，保证互通。
    * @param onReport  进度回调
    */
+  /**
+   * 发送文件给指定设备。
+   *
+   * @param marker 协议代次分隔标记：`LCmd.NEW_VERSION_4`(-2) 或 `LCmd.NEW_VERSION_5`(-3)。
+   *   由调用方按 `target.dataVersion >= LCmd.DATA_VERSION_V5` 选。
+   *   两者**后续字节完全相同**，marker 只影响两件事：
+   *     ① 清单 JSON 里是否带 `resume`（仅 v5 带）；
+   *     ② 应答 `1102` 后面是否跟续传偏移 JSON（v5 恒跟，v4 只在显式要续传时跟）。
+   */
   static async send(
     self: LanDevice,
     target: LanDevice,
     files: OutgoingFile[],
     encData: boolean,
+    marker: number,
     onReport: TransferCallback
   ): Promise<boolean> {
     const client: LanClient = new LanClient();
     const total: number = files.length;
+    // ★ 5.3.22：给每条上报注入对端 IP。群发并上报时，LanService 靠它把消息气泡
+    //   挂到正确的设备会话，不再依赖会被并发覆盖的全局 transferPeerIp。
+    const rep: TransferCallback = (r: TransferReport): void => {
+      r.peerIp = target.devIp;
+      onReport(r);
+    };
     try {
       // ---- 0. 前置校验：大小未知的文件绝对不能发 ----
       // length 是 v4 协议里唯一决定「发多少 / 收多少」的字段。
@@ -148,7 +174,7 @@ export class FileTransfer {
       for (let i = 0; i < files.length; i++) {
         const f: OutgoingFile = files[i];
         if (!f.sizeKnown) {
-          FileTransfer.report(onReport, 'send', target.devName, f.name, i + 1, total,
+          FileTransfer.report(rep, 'send', target.devName, f.name, i + 1, total,
             0, 0, 0, true, false,
             `无法读取「${f.name}」的大小，已中止发送（强行发送只会让对方收到 0 字节空文件）`);
           return false;
@@ -160,7 +186,7 @@ export class FileTransfer {
         // 把系统错误码原样带出来。只说「连接失败」在真机上等于没说：
         // 2303120 是连不上，201 是权限，401 是参数，排查方向完全不同。
         const why: string = client.error.length > 0 ? `：${client.error}` : '';
-        FileTransfer.report(onReport, 'send', target.devName, '', 0, total, 0, 0, 0, true, false,
+        FileTransfer.report(rep, 'send', target.devName, '', 0, total, 0, 0, 0, true, false,
           `无法连接 ${target.devName}（${target.devIp}:${target.devPort}）${why}`);
         return false;
       }
@@ -169,14 +195,17 @@ export class FileTransfer {
         return false;
       }
 
-      // ---- 1. 建链头：NEW_VERSION_4 + 本机设备 JSON ----
+      // ---- 1. 建链头：代次标记 + 本机设备 JSON ----
       await chan.send(ProtoIO.join([
-        ProtoIO.intBytes(LCmd.NEW_VERSION_4),
+        ProtoIO.intBytes(marker),
         ProtoIO.stringBytes(DeviceCodec.toJson(self))
       ]));
 
       // ---- 2. 文件清单 ----
-      const listJson: string = FileTransfer.buildTransferJson(self, target, files);
+      // v5 多一个 `resume: 1`：告诉对端「我支持按你的偏移续传，请把偏移表回给我」。
+      // 实测：字段类型必须是**整数**，发字符串会让对端直接断连。
+      const listJson: string = FileTransfer.buildTransferJson(self, target, files,
+        marker === LCmd.NEW_VERSION_5);
       await chan.send(ProtoIO.join([
         ProtoIO.intBytes(LCmd.FS_SHARE_FILE),
         ProtoIO.boolBytes(encData),
@@ -185,7 +214,8 @@ export class FileTransfer {
       // 这条日志是刻意加的：它把「已经告诉对方要发什么」和「还在等对方点头」
       // 这两个状态分开。少了它，真机上就只能看到「已连接」，无法判断
       // 到底是没发出去、还是发出去了对方不理。
-      Log.i(TAG, `已发出文件清单（${files.length} 项 / ${FileTransfer.sumSize(files)} B），等待 ${target.devName} 应答 FS_AGREE`);
+      Log.i(TAG, `已发出文件清单（${files.length} 项 / ${FileTransfer.sumSize(files)} B，`
+        + `代次 ${marker === LCmd.NEW_VERSION_5 ? 'v5' : 'v4'}），等待 ${target.devName} 应答 FS_AGREE`);
 
       // ---- 3. 等应答 ----
       // 15s 内没等到 FS_AGREE 只有两种可能，日志里要说清是哪种，
@@ -197,13 +227,27 @@ export class FileTransfer {
         const stage: string = chan.isClosed
           ? '对端在应答前就断开了连接'
           : '15 秒内没有收到应答';
-        FileTransfer.report(onReport, 'send', target.devName, '', 0, total, 0, 0, 0, true, false,
+        FileTransfer.report(rep, 'send', target.devName, '', 0, total, 0, 0, 0, true, false,
           `${stage}（${target.devName} ${target.devIp}:${target.devPort}）`);
         return false;
       }
       if (resp !== LCmd.FS_AGREE) {
-        FileTransfer.report(onReport, 'send', target.devName, '', 0, total, 0, 0, 0, true, false,
+        FileTransfer.report(rep, 'send', target.devName, '', 0, total, 0, 0, 0, true, false,
           `对端拒绝接收（应答码 ${resp}）`);
+        return false;
+      }
+
+      // ---- 3b. 读续传偏移表（v5 / 显式 resume 时才有）----
+      // ⚠️ 这一步**不能省也**不能无条件做：
+      //   · 该读不读 → 那 4 字节长度前缀会被下一步当成数据片长度，整条流错位；
+      //   · 不该读却读 → 卡在 readString 上等一个永远不来的长度，15s 后超时。
+      // 判据（实测 12 组得出）：marker===-3 或 我方发了 resume=1 时，对端才带这个 JSON。
+      const resumeMap: Map<string, number> | null =
+        await FileTransfer.readResumeMap(chan, marker === LCmd.NEW_VERSION_5);
+      if (marker === LCmd.NEW_VERSION_5 && resumeMap === null) {
+        // 走到这说明流已经不可用（断连/长度异常），继续发只会把数据写丢
+        FileTransfer.report(rep, 'send', target.devName, '', 0, total, 0, 0, 0, true, false,
+          '对端没有回续传偏移表（连接中断或应答格式异常）');
         return false;
       }
 
@@ -212,15 +256,17 @@ export class FileTransfer {
       let sentBefore: number = 0;
       for (let i = 0; i < files.length; i++) {
         const item: OutgoingFile = files[i];
-        const ok: boolean = await FileTransfer.sendOne(chan, item, encData,
+        // 从对端报来的偏移接着发；没有就从头
+        const startAt: number = FileTransfer.offsetOf(resumeMap, item.fileId, item.size);
+        const ok: boolean = await FileTransfer.sendOne(chan, item, encData, startAt,
           (sent: number, size: number) => {
             const percent: number = grandTotal > 0
               ? Math.floor((sentBefore + sent) * 100 / grandTotal) : 0;
-            FileTransfer.report(onReport, 'send', target.devName, item.name, i + 1, total,
+            FileTransfer.report(rep, 'send', target.devName, item.name, i + 1, total,
               sent, size, percent, false, true, '');
           });
         if (!ok) {
-          FileTransfer.report(onReport, 'send', target.devName, item.name, i + 1, total,
+          FileTransfer.report(rep, 'send', target.devName, item.name, i + 1, total,
             0, item.size, 0, true, false, `发送失败：${item.name}`);
           return false;
         }
@@ -232,7 +278,7 @@ export class FileTransfer {
       for (let i = 0; i < files.length; i++) {
         allNames.push(files[i].name);
       }
-      FileTransfer.report(onReport, 'send', target.devName,
+      FileTransfer.report(rep, 'send', target.devName,
         files.length === 1 ? files[0].name : `${files.length} 个文件`,
         total, total, grandTotal, grandTotal, 100, true, true,
         `已发送 ${FileTransfer.human(grandTotal)} 到 ${target.devName}`, allNames);
@@ -240,7 +286,7 @@ export class FileTransfer {
     } catch (e) {
       const err: Error = e as Error;
       Log.e(TAG, `发送异常: ${err.message}`);
-      FileTransfer.report(onReport, 'send', target.devName, '', 0, total, 0, 0, 0, true, false,
+      FileTransfer.report(rep, 'send', target.devName, '', 0, total, 0, 0, 0, true, false,
         `发送异常: ${err.message}`);
       return false;
     } finally {
@@ -248,11 +294,93 @@ export class FileTransfer {
     }
   }
 
-  /** 发一个文件的全部字节。对应 FileSend.sendFile + sendFileStream */
+  /**
+   * ★ 5.3.22：一次把同一批文件发给多台在线设备（群发）。
+   *
+   * 设计忠实移植 Android a6aacf4 的 `SerialPerKeyExecutor` + `fileSendGroup`：
+   * - **并发上限 4**：worker 池从共享下标取任务，ArkTS 单线程下靠 `await send`
+   *   让出事件循环实现并行；不逐台串行等，否则 N 台要花 N 倍时间。
+   * - **每台独立副本、清 fileId**：否则 N 台共用同一个 OutgoingFile 对象，
+   *   `buildTransferJson` 里对 `f.fileId` 的回写会互相覆盖；且群发是全新发送，
+   *   不该复用单发时的续传 id（会让对端误命中残留 .part）。清掉后由 send 现生成。
+   * - **异常一律吞在 worker 里**：任何一台抛错不能让 worker 退出，否则那台
+   *   永远停在"待发送"、看起来像卡死（Android 原话：异常吞在 drain 里）。
+   * - **上报自带 peerIp**：每台 send 的回调已注入 target.devIp（见 send 的 rep），
+   *   LanService 据此把消息气泡挂到正确会话，不串台。
+   *
+   * @param targets 目标设备列表（调用方已确认在线、且每台按 dataVersion 选好 marker）
+   * @param files   待发文件（每台会拿到独立副本，原数组不被修改）
+   * @param markerFor 按设备选协议代次的回调（v5 = -3，其余 = -2）
+   * @returns 每台的成功标志，顺序与 targets 一致
+   */
+  static async sendGroup(
+    self: LanDevice,
+    targets: LanDevice[],
+    files: OutgoingFile[],
+    encData: boolean,
+    markerFor: (t: LanDevice) => number,
+    onReport: TransferCallback
+  ): Promise<boolean[]> {
+    const n: number = targets.length;
+    const result: boolean[] = new Array<boolean>(n).fill(false);
+    if (n === 0) {
+      return result;
+    }
+    // 并发上限 4，与 Android SerialPerKeyExecutor 一致
+    const limit: number = Math.min(4, n);
+    let next: number = 0; // 共享下标：单线程下取用是原子的，不需要锁
+    const worker = async (): Promise<void> => {
+      while (true) {
+        const i: number = next;
+        next += 1;
+        if (i >= n) {
+          return;
+        }
+        const target: LanDevice = targets[i];
+        try {
+          // 每台一份独立副本 + 清 fileId（群发不复用续传 id）
+          const copy: OutgoingFile[] = [];
+          for (let k = 0; k < files.length; k++) {
+            const src: OutgoingFile = files[k];
+            const c: OutgoingFile = new OutgoingFile();
+            c.name = src.name;
+            c.size = src.size;
+            c.sizeKnown = src.sizeKnown;
+            c.uri = src.uri;
+            c.fileType = src.fileType;
+            // fileId 刻意留空 —— send() 的 buildTransferJson 会现生成
+            copy.push(c);
+          }
+          const marker: number = markerFor(target);
+          result[i] = await FileTransfer.send(self, target, copy, encData, marker, onReport);
+        } catch (e) {
+          // ★ 异常吞掉：保证这台有结果、worker 继续取下一条，绝不留在 draining
+          const err: Error = e as Error;
+          Log.e(TAG, `群发到 ${target.devName} 异常: ${err.message}`);
+          result[i] = false;
+        }
+      }
+    };
+    const workers: Promise<void>[] = [];
+    for (let w = 0; w < limit; w++) {
+      workers.push(worker());
+    }
+    await Promise.all(workers);
+    return result;
+  }
+
+  /**
+   * 发一个文件的字节。对应 FileSend.sendFile + sendFileStream。
+   *
+   * @param startAt 续传起点（对端已收字节数）。0 = 从头发。
+   *   ⚠️ 加密文件的 index 基准必须是**文件内绝对偏移**（`startAt + subTotal`），
+   *   不是本次发送的相对字节数 —— 对端解密时用的也是它自己的文件内偏移。
+   */
   private static async sendOne(
     chan: TcpChannel,
     item: OutgoingFile,
     encData: boolean,
+    startAt: number,
     onChunk: (sent: number, size: number) => void
   ): Promise<boolean> {
     const src: FileSource | null = FileSource.open(item.uri);
@@ -265,6 +393,25 @@ export class FileTransfer {
       // 0 字节文件：对端按 length=0 直接建空文件，不需要发任何分片
       src.close();
       return true;
+    }
+    // 续传起点收敛到 [0, size]：
+    //   · 对端报的偏移比文件还大 ⇒ 说明它手上那份不是同一个文件，作废、从头发；
+    //   · 等于 size ⇒ 它其实已经收全了，只等我们收尾，一个分片都不用发。
+    let from: number = startAt;
+    if (!Number.isFinite(from) || from < 0) {
+      from = 0;
+    }
+    if (from > size) {
+      Log.w(TAG, `对端报的续传偏移 ${startAt} 超过文件大小 ${size}，作废从头发`);
+      from = 0;
+    }
+    if (from > 0) {
+      if (!src.seek(from)) {
+        Log.w(TAG, `续传定位到 ${from} 失败，回退为从头发`);
+        from = 0;
+      } else {
+        Log.i(TAG, `续传 ${item.name}：从第 ${from}/${size} 字节接着发`);
+      }
     }
     let subTotal: number = 0;
     let lastPercent: number = 0;
@@ -279,8 +426,12 @@ export class FileTransfer {
     let segHook: number = 0;
     let t0: number = 0;
     try {
-      while (subTotal < size) {
-        const want: number = Math.min(CHUNK, size - subTotal);
+      // 续传时进度要按「文件全长」算，先补报一次起点，UI 才不会从 0% 跳
+      if (from > 0) {
+        onChunk(from, size);
+      }
+      while (from + subTotal < size) {
+        const want: number = Math.min(CHUNK, size - from - subTotal);
         t0 = Date.now();
         const chunk: Uint8Array | null = src.readChunk(want);
         segRead += Date.now() - t0;
@@ -289,9 +440,10 @@ export class FileTransfer {
         }
         const n: number = chunk.length;
         if (encData) {
-          // index 必须是「本文件已发送字节数」，与接收端的 subTotal 对齐
+          // index 必须是「本文件已发送字节数」，与接收端的绝对偏移对齐。
+          // ⚠️ 续传时基准要加上 from，否则对端按绝对偏移解密，从第一个分片起就是乱码。
           t0 = Date.now();
-          FileCrypto.encData(chunk, n, 0, subTotal);
+          FileCrypto.encData(chunk, n, 0, from + subTotal);
           segEnc += Date.now() - t0;
         }
         // 「4 字节长度 + 数据块」必须**一次**写出去。
@@ -309,12 +461,14 @@ export class FileTransfer {
         segSend += Date.now() - t0;
         subTotal += n;
         chunkCount += 1;
-        // 进度回调节流：1MB 粒度上报，避免 UI 被刷爆
-        const percent: number = Math.floor(subTotal * 100 / size);
-        if (percent !== lastPercent || subTotal >= size) {
+        // 进度回调节流：1MB 粒度上报，避免 UI 被刷爆。
+        // 口径是**文件内绝对进度**（from + subTotal），续传时进度条才不会倒退。
+        const doneTotal: number = from + subTotal;
+        const percent: number = Math.floor(doneTotal * 100 / size);
+        if (percent !== lastPercent || doneTotal >= size) {
           lastPercent = percent;
           t0 = Date.now();
-          onChunk(subTotal, size);
+          onChunk(doneTotal, size);
           segHook += Date.now() - t0;
         }
       }
@@ -327,8 +481,8 @@ export class FileTransfer {
       FileTransfer.logSeg('V4SEND', item.name, subTotal, chunkCount, startedAt,
         ['读盘', '加密', '拼帧', '发网', '回调'], [segRead, segEnc, segPack, segSend, segHook]);
     }
-    if (subTotal !== size) {
-      Log.w(TAG, `文件 ${item.name} 发送字节数不符: ${subTotal} != ${size}`);
+    if (from + subTotal !== size) {
+      Log.w(TAG, `文件 ${item.name} 发送字节数不符: ${from + subTotal} != ${size}`);
       return false;
     }
     Log.i(TAG, `已发送 ${item.name} (${subTotal} B) ${FileTransfer.rateText(subTotal, startedAt, chunkCount)}`);
@@ -374,11 +528,16 @@ export class FileTransfer {
   }
 
   /** 构造 v4 的 transferJson。字段与 FileSend.send 完全一致 */
-  private static buildTransferJson(self: LanDevice, target: LanDevice, files: OutgoingFile[]): string {
+  private static buildTransferJson(self: LanDevice, target: LanDevice, files: OutgoingFile[],
+    withResume: boolean): string {
     const items: string[] = [];
     for (let i = 0; i < files.length; i++) {
       const f: OutgoingFile = files[i];
-      const fileId: string = FileTransfer.uuid();
+      // ⚠️ 必须用 `f.fileId`（跨连接稳定），不能每次现生成：
+      //   对端拿它当 `.lanshare_resume/<fileId>.part` 的文件名，
+      //   每次换 id 就等于每次都是「新文件」，续传永远不会命中。
+      const fileId: string = f.fileId.length > 0 ? f.fileId : FileTransfer.uuid();
+      f.fileId = fileId;
       let extra: string = '';
       // 图片/视频额外字段。Android 接收端会读 video/videoTime/gif，
       // 缺了不致命（getBooleanValue 给 false），但补上更接近原行为。
@@ -396,11 +555,81 @@ export class FileTransfer {
         + '}');
     }
     const filesJson: string = `[${items.join(',')}]`;
+    // `resume` 必须是**整数 1**。实测传字符串 "0" 或 [] / {} 会让 Rust 端直接断连。
+    const resume: string = withResume ? ',"resume":1' : '';
     return '{'
       + `"fromDevice":${DeviceCodec.toJson(self)},`
       + '"type":0,"groupId":0,'
       + `"files":${filesJson}`
+      + resume
       + '}';
+  }
+
+  /**
+   * 读对端回的「续传偏移表」。
+   *
+   * 判据（实测 12 组组合得出，不是推测）：
+   *   `marker === -3`（v5）**或** 我方在清单里发了 `resume: 1` 时，
+   *   对端在 `int(1102)` 之后会再写一个 `string(json)`，形如 `{"<fileId>": <已收字节>}`。
+   *   其余情况**只有 4 字节**，此时多读一次会把后面的数据片长度前缀吃掉。
+   *
+   * @param expect 是否期望这次一定有偏移表
+   * @returns 解析成功的 map；`expect=false` 时返回空 map（表示"没有偏移"）；
+   *          期望有但读失败时返回 null。
+   */
+  private static async readResumeMap(chan: TcpChannel,
+    expect: boolean): Promise<Map<string, number> | null> {
+    const map: Map<string, number> = new Map<string, number>();
+    if (!expect) {
+      return map;
+    }
+    const json: string | null = await ProtoIO.readString(chan, 15000);
+    if (json === null) {
+      Log.w(TAG, '续传偏移表读取失败（连接中断或长度异常）');
+      return null;
+    }
+    if (json.length === 0) {
+      return map;
+    }
+    const res: JsonParseResult = MiniJson.parse(json);
+    if (!res.ok) {
+      Log.w(TAG, `续传偏移表不是合法 JSON，按「无偏移」处理：${json.substring(0, 120)}`);
+      return map;
+    }
+    const root: JsonNode = res.root;
+    // 顶层是对象：逐个 key 取数字。用 MiniJson 的遍历接口，不自己写解析。
+    const keys: string[] = root.keys();
+    for (let i = 0; i < keys.length; i++) {
+      const k: string = keys[i];
+      const node: JsonNode | null = root.field(k);
+      if (node === null) {
+        continue;
+      }
+      const v: number = node.asNumber(0);
+      if (v > 0) {
+        map.set(k, v);
+      }
+    }
+    if (map.size > 0) {
+      Log.i(TAG, `对端报来 ${map.size} 个续传偏移`);
+    }
+    return map;
+  }
+
+  /** 查某个文件该从哪个偏移开始发（对端没报 / 报的是 0 就从头） */
+  private static offsetOf(map: Map<string, number> | null, fileId: string, size: number): number {
+    if (map === null || fileId.length === 0) {
+      return 0;
+    }
+    const v: number | undefined = map.get(fileId);
+    if (v === undefined || v <= 0) {
+      return 0;
+    }
+    // 对端报的偏移不可能超过文件本身；超了说明不是同一个文件，按 0 处理
+    if (v >= size) {
+      return 0;
+    }
+    return v;
   }
 
   // ==================================================================
@@ -419,8 +648,15 @@ export class FileTransfer {
     chan: TcpChannel,
     from: LanDevice,
     storage: FileStorage,
+    marker: number,
     onReport: TransferCallback
   ): Promise<boolean> {
+    const isV5: boolean = marker === LCmd.NEW_VERSION_5;
+    // ★ 5.3.22：与 send 对称，给接收上报也注入对端 IP（单发/群发统一口径）。
+    const rep: TransferCallback = (r: TransferReport): void => {
+      r.peerIp = from.devIp;
+      onReport(r);
+    };
     try {
       // ---- 1. 读请求头 ----
       const encDataRaw: boolean | null = await ProtoIO.readBoolean(chan, 15000);
@@ -435,17 +671,30 @@ export class FileTransfer {
       const items: IncomingItem[] = FileTransfer.parseTransferJson(json);
       if (items.length === 0) {
         Log.w(TAG, '文件清单为空或解析失败，拒绝');
-        await chan.send(ProtoIO.intBytes(LCmd.FS_NOT_AGREE));
+        // ⚠️ 拒绝也要用**同一形态**的应答：v5 的对端在等 `int + string`，
+        //   只回 4 字节 int 会让它把后面数据片长度当成偏移表长度去读。
+        await FileTransfer.sendAck(chan, false, isV5, '{}');
         return false;
       }
+      // 清单里的 `resume` 决定这次要不要带偏移表（v5 恒带；v4 只在对方显式要时带）
+      const wantResume: boolean = isV5 || FileTransfer.wantsResume(json);
 
-      // ---- 2. 立刻同意（与 Android 默认行为一致：不弹确认框）----
-      await chan.send(ProtoIO.intBytes(LCmd.FS_AGREE));
+      // ---- 2. 算续传偏移表，再一次性应答 ----
+      // 必须「先算后发」：偏移表要跟着 1102 一起出去，分两次发等于多一个包，
+      // 而且对端是「读到 1102 就接着读字符串」，晚一毫秒都会让它先读超时。
+      let offsets: string = '{}';
+      let resumeDir: string = '';
+      if (wantResume) {
+        resumeDir = storage.resumeDir();
+        offsets = FileTransfer.buildOffsetJson(items, storage, resumeDir);
+      }
+      await FileTransfer.sendAck(chan, true, wantResume, offsets);
       const names: string[] = [];
       for (let i = 0; i < items.length; i++) {
         names.push(items[i].name);
       }
-      Log.i(TAG, `接收来自 ${from.devName} 的 ${items.length} 项: ${names.join(', ')}`);
+      Log.i(TAG, `接收来自 ${from.devName} 的 ${items.length} 项（${isV5 ? 'v5' : 'v4'}`
+        + `${wantResume ? '，偏移表 ' + offsets : ''}）: ${names.join(', ')}`);
 
       // ---- 3. 逐项接收 ----
       const total: number = items.length;
@@ -456,14 +705,15 @@ export class FileTransfer {
       let done: number = 0;
       for (let i = 0; i < total; i++) {
         const item: IncomingItem = items[i];
-        const ok: boolean = await FileTransfer.receiveOne(chan, item, encData, storage, i + 1, total,
+        const ok: boolean = await FileTransfer.receiveOne(chan, item, encData, storage,
+          wantResume ? resumeDir : '', i + 1, total,
           (got: number, size: number) => {
             const percent: number = grand > 0 ? Math.floor((done + got) * 100 / grand) : 0;
-            FileTransfer.report(onReport, 'recv', from.devName, item.name, i + 1, total,
+            FileTransfer.report(rep, 'recv', from.devName, item.name, i + 1, total,
               got, size, percent, false, true, '');
           });
         if (!ok) {
-          FileTransfer.report(onReport, 'recv', from.devName, item.name, i + 1, total,
+          FileTransfer.report(rep, 'recv', from.devName, item.name, i + 1, total,
             0, item.length, 0, true, false, `接收失败：${item.name}`);
           return false;
         }
@@ -476,7 +726,7 @@ export class FileTransfer {
       for (let i: number = 0; i < items.length; i++) {
         names[i] = items[i].name;
       }
-      FileTransfer.report(onReport, 'recv', from.devName,
+      FileTransfer.report(rep, 'recv', from.devName,
         total === 1 ? items[0].name : `${total} 个文件`,
         total, total, grand, grand, 100, true, true,
         `已接收 ${total} 项，保存到 ${storage.describe}`, names);
@@ -484,10 +734,103 @@ export class FileTransfer {
     } catch (e) {
       const err: Error = e as Error;
       Log.e(TAG, `接收异常: ${err.message}`);
-      FileTransfer.report(onReport, 'recv', from.devName, '', 0, 1, 0, 0, 0, true, false,
+      FileTransfer.report(rep, 'recv', from.devName, '', 0, 1, 0, 0, 0, true, false,
         `接收异常: ${err.message}`);
       return false;
     }
+  }
+
+  /**
+   * 发应答。
+   *
+   * 形态只有两种，**必须与对端期望逐字节一致**：
+   *   · `withOffsets=false`：`int(1102/1103)`                      —— 4 字节
+   *   · `withOffsets=true` ：`int(1102/1103) + string(偏移表JSON)`  —— 4 + 4 + N
+   *
+   * 实测：v5 对端在 `-3` 下**永远**按「int + string」读，
+   * 所以给它发 4 字节会让它把后续数据片的长度前缀当成字符串长度，整条流错位。
+   */
+  private static async sendAck(chan: TcpChannel, agree: boolean, withOffsets: boolean,
+    offsetsJson: string): Promise<void> {
+    const code: number = agree ? LCmd.FS_AGREE : LCmd.FS_NOT_AGREE;
+    if (withOffsets) {
+      await chan.send(ProtoIO.join([
+        ProtoIO.intBytes(code),
+        ProtoIO.stringBytes(offsetsJson)
+      ]));
+      return;
+    }
+    await chan.send(ProtoIO.intBytes(code));
+  }
+
+  /**
+   * 清单里有没有 `resume: 1`（v4 对端显式要续传时也会带）。
+   * 解析失败一律当「不要」—— 宁可少发一次偏移表，也不要多发一个包把流搞错位。
+   */
+  private static wantsResume(listJson: string): boolean {
+    const res: JsonParseResult = MiniJson.parse(listJson);
+    if (!res.ok) {
+      return false;
+    }
+    const node: JsonNode | null = res.root.field('resume');
+    if (node === null) {
+      return false;
+    }
+    return node.asNumber(0) === 1;
+  }
+
+  /**
+   * 构造续传偏移表：`{"<fileId>": <已落盘字节数>}`，只列**确实有残片**的条目。
+   *
+   * ★ 5.3.17：现在**递归处理文件夹子项**。
+   *   实测（Rust）与源码（Android V5）都按 **child.fileId** 做续传键，
+   *   偏移表里放的是 child 的 id，不是顶层 folder 的 id。
+   *   · 顶层普通文件：直接查 `<fileId>.part`
+   *   · 文件夹：遍历 children，每个 child 查 `<child.fileId>.part`；
+   *     已经完整落盘的 child 也报它的 length（让对端跳过），并清理过期残片。
+   */
+  private static buildOffsetJson(items: IncomingItem[], storage: FileStorage,
+    resumeDir: string): string {
+    const parts: string[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const it: IncomingItem = items[i];
+      if (it.fileType === MsgFileType.FOLDER) {
+        // 文件夹本身不作为 key（两端都不认 folder id），只处理它的子项
+        for (let j = 0; j < it.children.length; j++) {
+          const child: IncomingItem = it.children[j];
+          if (child.fileId.length === 0 || child.length <= 0) {
+            continue;
+          }
+          const have: number = storage.resumeOffset(resumeDir, child.fileId);
+          // 与顶层文件同口径：残片已收满/超长就丢弃且不报（让对端从头发这个 child）。
+          // 这里不报 child.length，避免依赖对端 offsetOf 对 v>=size 的语义。
+          if (have <= 0 || have >= child.length) {
+            if (have >= child.length && child.length > 0) {
+              storage.dropResume(resumeDir, child.fileId);
+            }
+            continue;
+          }
+          parts.push(`${MiniJson.quote(child.fileId)}:${have}`);
+        }
+        continue;
+      }
+      if (it.fileId.length === 0) {
+        continue;
+      }
+      const have: number = storage.resumeOffset(resumeDir, it.fileId);
+      // 已收满或超过声明长度的残片不能用：那是上一次传输残留的坏数据。
+      // ⚠️ 这里保持原有行为（丢弃且不报，让对端从头发），
+      //    不改成"报 length 让对端跳过" —— 因为我们的 offsetOf 对 v>=size
+      //    是按 0 处理的，两边必须一致，否则会把两个改动耦合在一起。
+      if (have <= 0 || have >= it.length) {
+        if (have >= it.length && it.length > 0) {
+          storage.dropResume(resumeDir, it.fileId);
+        }
+        continue;
+      }
+      parts.push(`${MiniJson.quote(it.fileId)}:${have}`);
+    }
+    return parts.length === 0 ? '{}' : `{${parts.join(',')}}`;
   }
 
   /** 收一个条目（文件或文件夹） */
@@ -496,6 +839,7 @@ export class FileTransfer {
     item: IncomingItem,
     encData: boolean,
     storage: FileStorage,
+    resumeDir: string,
     index: number,
     count: number,
     onChunk: (got: number, size: number) => void
@@ -510,8 +854,12 @@ export class FileTransfer {
       let acc: number = 0;
       for (let i = 0; i < item.children.length; i++) {
         const child: IncomingItem = item.children[i];
+        // ★ 5.3.17：child 也走续传。
+        //   `receiveStreamTo` 只要拿到非空 resumeDir + child.fileId，
+        //   就会把字节写进 `<resumeDir>/<child.fileId>.part`，收满后改名到 folderPath。
+        //   这样文件夹传到一半断了，下次能从 child 的残片续起（与 Rust/Android 一致）。
         const ok: boolean = await FileTransfer.receiveStreamTo(
-          chan, child, encData, folderPath,
+          chan, child, encData, folderPath, resumeDir,
           (got: number, _size: number) => {
             onChunk(acc + got, item.length);
           });
@@ -523,18 +871,24 @@ export class FileTransfer {
       return true;
     }
 
-    return await FileTransfer.receiveStreamTo(chan, item, encData, dir,
+    return await FileTransfer.receiveStreamTo(chan, item, encData, dir, resumeDir,
       (got: number, size: number) => {
         onChunk(got, size);
       });
   }
 
-  /** 把一个文件的字节流落到磁盘 */
+  /**
+   * 把一个文件的字节流落到磁盘。
+   *
+   * @param resumeDir 非空表示走续传：先写 `<resumeDir>/<fileId>.part`，
+   *   收满后再改名到正式位置。空串 = 普通一次性接收。
+   */
   private static async receiveStreamTo(
     chan: TcpChannel,
     item: IncomingItem,
     encData: boolean,
     dir: string,
+    resumeDir: string,
     onChunk: (got: number, size: number) => void
   ): Promise<boolean> {
     // ★ 5.1.51：改成 let —— 收完可能按魔数改名
@@ -545,15 +899,30 @@ export class FileTransfer {
       return FileSink.createEmpty(path);
     }
 
-    const sink: FileSink | null = FileSink.create(path);
+    // ---- 续传：先在 .part 上接着写 ----
+    const useResume: boolean = resumeDir.length > 0 && item.fileId.length > 0;
+    let partPath: string = '';
+    let sink: FileSink | null = null;
+    if (useResume) {
+      partPath = `${resumeDir}/${FileStorage.sanitize(item.fileId)}.part`;
+      sink = FileSink.appendAt(partPath);
+    } else {
+      sink = FileSink.create(path);
+    }
     if (sink === null) {
       return false;
+    }
+    // 续传起点 = 残片当前长度。发送端会从对端报的这个偏移接着发，
+    // 两边必须用同一个数，否则写位置与数据错开。
+    let subTotal: number = useResume ? sink.bytesWritten : 0;
+    if (subTotal > 0) {
+      Log.i(TAG, `续传接收 ${item.name}：残片已有 ${subTotal}/${item.length} B`);
+      onChunk(subTotal, item.length);
     }
     // 收完要打一行速率：真机上「接收比发送慢」这类问题，
     // 没有这一行就只能靠猜（是网络慢、写盘慢、还是事件循环被空转吃掉了）。
     const startedAt: number = Date.now();
     let chunkCount: number = 0;
-    let subTotal: number = 0;
     let lastPercent: number = 0;
     let lastYieldAt: number = Date.now();
     // ---- 5.2.15 分段计时探针（纯观测，不改任何逻辑）----
@@ -632,6 +1001,23 @@ export class FileTransfer {
       FileTransfer.logSeg('V4RECV', item.name, subTotal, chunkCount, startedAt,
         ['读', '解', '写', '让帧', '回调'], [segRead, segDec, segWrite, segYield, segHook]);
     }
+    // ---- 续传收尾：残片凑齐了才改名成正式文件 ----
+    // ⚠️ 字节数不够时**不能**改名，也不能删残片 —— 残片正是下一次续传的起点。
+    //   只有「收满了」和「确定这份残片已经废了」两种情况下才动它。
+    if (useResume) {
+      if (subTotal !== item.length) {
+        Log.w(TAG, `续传接收未完成 ${item.name}：${subTotal}/${item.length}，保留残片待续`);
+        return false;
+      }
+      try {
+        fileIo.renameSync(partPath, path);
+      } catch (e) {
+        const err: BusinessError = e as BusinessError;
+        Log.e(TAG, `续传残片改名失败 ${partPath} → ${path}: ${err.code} ${err.message}`);
+        return false;
+      }
+      Log.i(TAG, `续传完成，残片已转正：${partPath} → ${path}`);
+    }
     // ★★ 5.1.51：收完按魔数纠正后缀并回写 path
     // ★★★ 5.1.56：**必须回写 `item.name`**。
     //   `receiveOne` 上层（`receive` 的 report、以及收完汇总的 `names[]`）
@@ -705,6 +1091,11 @@ export class FileTransfer {
             continue;
           }
           const child: IncomingItem = new IncomingItem();
+          // ★ 5.3.17：child 的 fileId 必须读。
+          //   Rust 与 Android 的 V5 都按 **child.fileId** 做续传键：
+          //   实测 Rust 重发文件夹时回的偏移表是 {"<child.fileId>":<已收字节>}，
+          //   顶层 folder id 不在表里。读不到它就无法命中子文件残片。
+          child.fileId = FileTransfer.str(c, 'fileId');
           child.name = FileTransfer.str(c, 'name');
           child.length = FileTransfer.num(c, 'length');
           child.fileType = FileTransfer.num(c, 'fileType', MsgFileType.FILE);
@@ -772,11 +1163,13 @@ export class FileTransfer {
     done: boolean,
     ok: boolean,
     message: string,
-    names: string[] = []
+    names: string[] = [],
+    peerIp: string = ''
   ): void {
     const r: TransferReport = new TransferReport();
     r.direction = direction;
     r.peer = peer;
+    r.peerIp = peerIp;
     r.fileName = fileName;
     r.fileIndex = fileIndex;
     r.fileCount = fileCount;

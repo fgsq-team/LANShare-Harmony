@@ -723,7 +723,7 @@ export class LanDiscovery {
    *
    * 用途：「收到别人的 UDP_GET_DEVICES → 立刻单播回自己的心跳」。
    * 原逻辑里双方都只按自己的 5s 周期广播，于是**互相发现最多要等一整个周期**
-   * （vivi 2026-10-01：「发现设备有点慢」）。
+   * 。
    * 探测方主动问了，我们直接回答，一轮广播内双方就都认识了。
    */
   async sendTo(packet: Uint8Array, ip: string): Promise<void> {

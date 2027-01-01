@@ -29,7 +29,7 @@
 
         // 刻意不声明 backgroundModes。
         // 原方案挂的是 dataTransfer 长时任务，带「10 分钟无进度更新即取消 +
-        // 进度必须走实况窗」的硬约束。vivi 2026-09-30 决策：不做后台保活，
+        // 进度必须走实况窗」的硬约束。本应用不做后台保活，
         // 需要传输时手动打开应用，因此这里整体移除，同时也省掉一个授权弹窗。
         "skills": [
           {
@@ -85,12 +85,62 @@
                 "maxFileSupported": 50
               },
               {
-                // ★★ 5.1.84：链接/纯文本分享（vivi：「分享链接也不会弹窗」）。
-                //   前面 uris 里全是 utd + scheme:"file"，**全是文件形态的声明**，
-                //   所以「分享一个链接」时系统认为本应用不接这个类型 ⇒ 列表里不出现。
-                //   这里用 type 声明 text/plain 接住纯文本（含 URL）。
-                //   ⚠️ maxFileSupported 对文本不适用，不写。
-                "type": "text/plain"
+                // ★★ 修文件管理器分享 TXT 不出现 LANShare。
+                //   5.1.84 用 `"type": "text/plain"` 接纯文本/链接是无效的：
+                //   Share Kit FAQ 明确 uris 里 type 字段无法在分享面板匹配目标应用，
+                //   必须写 utd，且含 utd 的条目必须带 scheme:"file"（否则 hvigor 00303038）。
+                //   TXT 的精确 UTD 是 general.plain-text，归属 general.text；
+                //   穷举补齐文本/链接系，顺带覆盖 .md/.log/.csv 等文本类型。
+                "scheme": "file",
+                "utd": "general.text",
+                "maxFileSupported": 50
+              },
+              {
+                "scheme": "file",
+                "utd": "general.plain-text",
+                "maxFileSupported": 50
+              },
+              {
+                "scheme": "file",
+                "utd": "general.hyperlink",
+                "maxFileSupported": 50
+              }
+            ]
+          },
+          // ★★ 修「微信等应用里点『用其他应用打开』列表没有 LANShare」。
+          //   这是**文件打开**场景，与上面的 sendData 分享面板是两套匹配机制：
+          //   调用方 want.action 固定 ohos.want.action.viewData，
+          //   被拉起方必须声明 linkFeature:"FileOpen"（大小写敏感）+ scheme:"file" + type。
+          //   官方要求不能并入 sendData 那条 skill，须独立 skill 对象。
+          //   ⚠️ 官方文件打开场景不支持 type:"*/*"，这里覆盖 UTD 三大根 + 文本精确类型；
+          //      微信实际发出的 type 待真机 hilog 确认后再补齐。
+          {
+            "actions": ["ohos.want.action.viewData"],
+            "uris": [
+              {
+                "scheme": "file",
+                "type": "general.object",
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "type": "general.entity",
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "type": "general.file",
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "type": "general.tar-archive",
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "type": "general.plain-text",
+                "linkFeature": "FileOpen"
               }
             ]
           }
@@ -131,7 +181,7 @@
       //   常量无任何请求点）——「申请了用不上的敏感权限 = 违规收集」，
       //   属于违规收集，会被驳回。B2 批次真要接扫码/NFC 时，随功能一起加回。
       // ★★ 5.3.13（合规）：**再删 APPROXIMATELY_LOCATION / VIBRATE 两条声明**。
-      //   实证（vivi 2026-10-17：「我目前并没有遇到请求大致位置权限和振动提醒」）：
+      //   实证：
       //   · LOCATION：PermissionGate.LOCATION 常量零引用，request()/ensureOne()
       //     全工程零调用点（唯一外部调用是 supportsUserDownloadDir()，
       //     那是 canIUse 能力探测、不是权限申请）⇒ 申请代码从不执行。
@@ -150,7 +200,6 @@
       //   隐私政策少一项收集说明，少一个驳回面。
       //   B 批次若要加回：随功能一起声明，并在发布 Profile 勾选对应受限权限。
     ],
-
   }
 }
 // 5.1.84 patched-by-fix_5184_share_ui_text.py

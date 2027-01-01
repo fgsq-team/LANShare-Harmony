@@ -143,7 +143,7 @@ function fileNamesOf(want: Want): string[] {
 /**
  * ★ 5.1.84：从 want 里挖出「纯文本 / 链接」。
  *
- * ## 为什么需要（vivi 反馈：「分享链接也不会弹窗」）
+ * ## 为什么需要
  * `urisOf` 只收含 `://` 的串 ⇒ 分享链接时系统给的是
  * `parameters.text` = `"https://…"`（**没有 scheme 前缀的纯字符串**），
  * 于是 uris 为空 ⇒ `accept` 直接 `return false` ⇒ **不弹窗**。
@@ -290,7 +290,7 @@ export class ShareInbox {
   static accept(want: Want): boolean {
     const uris: string[] = urisOf(want);
     // ★ 5.1.84：没有文件 uri **不等于** 放弃 ——
-    //   分享链接/选中文本时系统给的是纯文本（vivi：「分享链接也不会弹窗」）。
+    //   分享链接/选中文本时系统给的是纯文本。
     //   按用户口径「链接就以文本形式分享」⇒ 落成 .txt 走同一条链路。
     const text: string = uris.length === 0 ? textOf(want) : '';
     if (uris.length === 0 && text.length === 0) {

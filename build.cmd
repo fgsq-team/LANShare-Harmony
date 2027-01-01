@@ -81,6 +81,13 @@ echo.
 if "%BUILD_RESULT%"=="0" (
     echo [OK] build succeeded. HAP output:
     dir /b /s "%PROJECT_PATH%\entry\build\default\outputs\*.hap" 2>nul
+    echo.
+    echo [NEXT] the output above is UNSIGNED. To sign it with the HoKit test
+    echo        certificate, run:
+    echo            sign.cmd
+    echo        That writes a file named
+    echo            bundle-name-version-signed.hap
+    echo        in the project root - that is the one to install on the phone.
 ) else (
     echo [FAIL] build failed, exit code %BUILD_RESULT%
     echo        logs: %PROJECT_PATH%\.hvigor\outputs\build-logs\

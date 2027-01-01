@@ -73,6 +73,28 @@ export class LCmd {
   static readonly NEW_VERSION_4: number = -2;
   static readonly NEW_FS_BREAK: number = -2;
 
+  /**
+   * 协议版本 5 的分隔标记（LANShare-PC-Rust 2.0.0 引入）。
+   *
+   * ⚠️ 与 NEW_VERSION_4 **同构**，只有三处不同（本仓库实测确认，非推测）：
+   *   ① 握手标记 -2 → -3；
+   *   ② `1101` 的清单 JSON 多一个 `"resume": <int>` 字段；
+   *   ③ `1102` 应答在 `marker===-3` 或 `resume===1` 时，**额外跟一个 JSON 字符串**
+   *      （续传偏移表 `{"<fileId>": <对端已收字节数>}`），否则仍只有 4 字节的 int。
+   *
+   * 详见 docs/V5协议规格.md 与 FileTransfer.ets 顶部注释。
+   */
+  static readonly NEW_VERSION_5: number = -3;
+
+  /**
+   * 对端 `dataVersion` 达到多少才按 V5 发。
+   *
+   * Rust 端 `model.rs` 里 `dataVersion: 5` 就是这一代；
+   * 鸿蒙端自身**恒宣称 4**（见 LanService.start），因为本端两条路径都实现了，
+   * 让对端选它自己更熟的 V4 最稳 —— 等 V5 稳定后再考虑抬升。
+   */
+  static readonly DATA_VERSION_V5: number = 5;
+
   /** 文件类型标记 */
   static readonly FILE_IMAGE: number = 3001;
   static readonly FILE_VIDEO: number = 3002;

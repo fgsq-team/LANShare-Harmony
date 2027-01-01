@@ -204,7 +204,7 @@ console.log('\n[2] 安卓端发短消息：UDP 1004（msg.length() <= 700 分支
   enc.packData(UDP_DEVICES_MESSAGE);
   enc.putInt(5856);                       // devPort
   enc.putString('192.168.43.13');         // devIp（平板在热点下的地址）
-  enc.putString('vivi 的平板');            // devName
+  enc.putString('测试平板');     // devName
   enc.putInt(1);                          // Device.ANDROID
   enc.putString('a1b2c3d4-4');            // uuid + "-" + DATA_VERSION
   enc.putInt(3);                          // DATA_VERSION_3
@@ -219,7 +219,7 @@ console.log('\n[2] 安卓端发短消息：UDP 1004（msg.length() <= 700 分支
   ok('报文能被解析', frame !== null);
   ok(`命令字 = ${UDP_DEVICES_MESSAGE}`, frame.cmd === UDP_DEVICES_MESSAGE, `实际 ${frame.cmd}`);
   ok('devIp = 192.168.43.13', frame.device.devIp === '192.168.43.13');
-  ok('devName = vivi 的平板', frame.device.devName === 'vivi 的平板');
+  ok('devName = 测试平板', frame.device.devName === '测试平板');
   ok('devPort = 5856', frame.device.devPort === 5856);
   ok('uniqueUuid 剥掉版本后缀 = a1b2c3d4', frame.device.uniqueUuid === 'a1b2c3d4');
   ok('dataVersion 取后缀 = 4', frame.device.dataVersion === 4);

@@ -1,9 +1,14 @@
 {
   "app": {
+    // ★ 5.3.17：改回正式包名 com.lanshare.hmos ——
+    //   ① 签名 profile (agsign/test/lansharetestDebug.p7b) 绑定此包名，不改成它签不过/装不上；
+    //   ② DocumentPickerMode.DOWNLOAD 的应用专属目录按包名命名，
+    //      与正式版一致才能让文件落在同一「下载/com.lanshare.hmos」。
     "bundleName": "com.lanshare.hmos",
     "vendor": "fgsq-team",
-    "versionCode": 5000314,
-    "versionName": "5.3.14",
+    // 5.3.24：补 TXT 文本 UTD 声明 + 文件打开(viewData/FileOpen)能力
+    "versionCode": 5000325,
+    "versionName": "5.3.24",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
   }

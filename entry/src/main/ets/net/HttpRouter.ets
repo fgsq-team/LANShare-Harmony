@@ -119,8 +119,7 @@ const UPLOAD_PROGRESS_MIN_BYTES: number = 4 * 1024 * 1024;
  *
  * ArkTS 的 socket 回调跑在 UI 线程上，而上传循环是「read → 扫描 boundary → 同步写盘」
  * 的**纯同步**工作链：只要对端一直在发，这个 while 就一直占着线程，
- * 期间 ArkUI 拿不到帧时间，按钮点了没有任何反馈（vivi 2026-09-30 反馈
- * 「发送途中鸿蒙端按钮没反应」的根因）。
+ * 期间 ArkUI 拿不到帧时间，按钮点了没有任何反馈（即发送途中按钮无响应的根因）。
  *
  * ★★ 5.1.25：**8 → 32**（每 2 MiB 让帧 → 每 8 MiB 让帧）。
  *
@@ -326,7 +325,7 @@ export class HttpRouter {
    * 注册下载进度回调（本机 -> 浏览器：网页端下载文件 / 手机发到网页端）。
    *
    * 不接的话：手机把文件推给网页时本机一点反馈都没有，用户不知道是没开始
-   * 还是卡住了（vivi 2026-10-01 反馈「鸿蒙发送给网页没有进度条」）。
+   * 还是卡住了。
    */
   setOnDownloadProgress(cb: ((sent: number, total: number, name: string) => void) | null): void {
     this.downloadProgressSink = cb;
@@ -382,7 +381,7 @@ export class HttpRouter {
       // 没设置时回退到 deviceInfo.marketName（设备市场名）。
       // 之前这里用 store.get('userName', 'LANShare') 会把默认名钉死成字面量 "LANShare"，
       // 而且它跑在 loadDeviceNamePref 之前，等于把"回退市场名"的逻辑覆盖掉 ——
-      // 于是冷启动默认名永远是 LANShare（vivi 2026-09-30 反馈）。
+      // 于是冷启动默认名永远是 LANShare。
     } catch (e) {
       Log.w(TAG, '读取网页端配置失败，使用默认值');
     }
@@ -430,7 +429,7 @@ export class HttpRouter {
       // ParseState 是用 static readonly 常量实现的伪枚举（不是 ArkTS enum），
       // 所以它的静态成员类型就是 number，变量不能声明成 ParseState
       //
-      // ★★ 5.1.22：**由「逐字节读」改为「批量读」**（vivi 12:02 修「上传大文件 ⇒ 手机卡住后闪退」）
+      // ★★ 5.1.22：**由「逐字节读」改为「批量读」**
       //   原实现每字节一次 `await readExactly(1, …)`：一个 HTTP 头 200~500 字节
       //   ⇒ **200~500 次串行 await**；浏览器上传并发开多条连接（本轮实测 5 条同时到）
       //   ⇒ 2500 次串行 await 全排在**主线程**；ArkTS 的 socket 回调与文件操作同在主线程
@@ -681,7 +680,7 @@ export class HttpRouter {
   private async serveUpload(req: HttpRequest, channel: TcpChannel,
                             pre: Uint8Array, bodyLen: number): Promise<HttpResponse> {
     // ★★ 5.1.28：**删掉 5.1.27 的判决性开关，恢复正常进度上报。**
-    //   （5.1.27 关掉上报后 vivi 实测「传输完也没有提示」—— 浮层与浏览器提示都没了。）
+    //   
     //   实验结论已拿到（关 UI 只 +7% 吞吐、但不再闪退）⇒ UI 重建不是吞吐瓶颈。
 
     const boundary: string = MultipartStream.boundaryOf(req.header('content-type'));
@@ -1049,7 +1048,7 @@ export class HttpRouter {
    * ## 存在的理由
    *   「发送到网页端」原先必须先`stageForWeb()` 把文件整份复制进
    *   `saveRoot/网页待下载/`，只为了给浏览器一个「HTTP 能读的路径」。
-   *   那个副本**没有任何清理**⇒ 文件永久留在沙箱（vivi 明确不接受）。
+   *   那个副本**没有任何清理**⇒ 文件永久留在沙箱。
    *
    * ## 为什么现在可以不发
    *   `sendFileRange()` 走的是 `fileIo.openSync(spec.filePath)`，

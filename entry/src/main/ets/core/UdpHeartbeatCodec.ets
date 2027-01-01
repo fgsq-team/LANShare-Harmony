@@ -48,8 +48,9 @@ import { Log } from './Logger';
 const TAG: string = 'UdpHeartbeatCodec';
 
 /**
- * 对端宣告 dataVersion >= 5 时，设备头后会多带一张「已知设备表」。
- * 官方 v4 没有这一段。本机从不发送它，但收到必须跳过，否则后续字段错位。
+ * （历史常量，已不再使用）曾用于判断对端是否携带「已知设备表」。
+ * 实测证明官方 Android 与 Rust 2.0.0 **都不发**这张表，判据已废弃，
+ * 保留常量仅为避免外部引用报错。
  */
 const KNOWN_TABLE_MIN_DATA_VERSION: number = 5;
 
@@ -309,29 +310,36 @@ export class HeartbeatDec {
 // ==================================================================
 
 export class HeartbeatHeader {
-  /** 写设备头：8 个字段 + 「已知设备数」计数位（恒 0） */
+  /**
+   * 写设备头：**恰好 8 个字段**，写完就结束。
+   *
+   * 对齐官方 `DeviceManager.makeDataEncUdp()`（Android 1.3.1 源码）与
+   * Rust 2.0.0 实抓帧：两者在 `chargeStatus` 之后**一个字节都不多写**。
+   *
+   * ⚠️ 早期这里多写了一个 `int(0)`（所谓"本机恒写已知设备表计数 0"），是错的：
+   *   抓包对比（同一局域网、同一时刻）——
+   *     Rust  1001 帧 payload 共 81 B，设备头后 remaining=0
+   *     本机  1001 帧 payload 共 109 B，设备头后 remaining=4（就是那个多余的 00000000）
+   *   多出来的 4 字节会被对端当成**命令参数**的第一个 string 长度前缀，
+   *   于是对端收我们的文本消息时也错位。现已删除。
+   */
   static write(enc: HeartbeatEnc, self: LanDevice): void {
     enc.int(self.devPort);
     enc.string(self.devIp);
     enc.string(self.devName);
     enc.int(self.devMode);
     // 兼容写法：把版本拼在 uuid 后面，接收方按 '-' 拆（与 v4 同一套约定）
-    // ★ 跟随 self.dataVersion（LanConfig.DATA_VERSION，本机恒为 4）
     enc.string(`${self.uniqueUuid}-${self.dataVersion}`);
     enc.int(self.dataVersion);
     enc.int(self.batteryLevel);
     enc.byte(self.chargeStatus);
-    // 本机从不发送「已知设备表」，恒写计数 0。
-    // ⚠️ 这一位在线路上是存在的，不能省 —— 对端按同样偏移读它。
-    enc.int(0);
   }
 
   /**
    * 读设备头（8 个字段）。返回 null 表示字段残缺。
    *
-   * ⚠️ `chargeStatus` 之后那一整型「已知设备数」**不在这里读** ——
-   * 它是否出现取决于对端宣告的 dataVersion，只有调用方知道该按哪套规则跳过
-   * （见 `UdpHeartbeat.parse`）。
+   * 与 `write` 对称：读完 `chargeStatus` 正好结束，后面紧跟的就是命令参数
+   * （文本消息的 messageEnc / packageName 等），见 `UdpHeartbeat.parse`。
    */
   static read(dec: HeartbeatDec): LanDevice | null {
     const d: LanDevice = new LanDevice();
@@ -439,25 +447,26 @@ export class UdpHeartbeat {
       return null;
     }
     frame.device = dev;
-    // 「已知设备表」是部分修改版构建比官方 v4 多出来的一段：
-    //   设备头 8 字段 → int 已知设备数 → N×(int port, String ip, String name) → 命令参数
-    // ⚠️ 无条件读这个计数会把 v4 的消息长度前缀（例如 181）当成设备数，
-    //    把整段消息吃穿 → extras 全空 → 官方端发来的文字一条都收不到
-    //    （修复前真机日志：`字符串长度越界: 825255268 > 78` ×10）。
-    //    判据取对端广播的 dataVersion（= uuid 后缀，read 已解析并剥掉）：
-    //    ≤4（官方 / 更老版本）无此段；≥5 有此段。
-    // 本机从不发这段，收到也只用不存 —— 跳过以保证后续 extras 对齐。
-    if (dev.dataVersion >= KNOWN_TABLE_MIN_DATA_VERSION) {
-      const knownCount: number = dec.int();
-      // 防御：计数只可能是 0..几十，异常值当 0 处理，避免吃穿整个 payload
-      const safe: number = knownCount > 0 && knownCount <= 64 ? knownCount : 0;
-      for (let i = 0; i < safe; i++) {
-        dec.int();
-        dec.string();
-        dec.string();
-      }
-    }
-    // 剩下的都是命令专属参数（文本消息等）
+    // ---- 设备头之后：命令参数（文本消息等）----
+    //
+    // ⚠️⚠️ 这里曾经有一段「对端 dataVersion >= 5 就跳过已知设备表」的逻辑，
+    //   **它在 Rust 2.0.0 上是错的，而且会造成"能发现设备、收不到文字消息"**。
+    //
+    // 实测证据（2026-11-15，本机抓包 + 真机 hilog）：
+    //   · 官方 Android 1.3.1 `DeviceManager.makeDataEncUdp()` 写 **8 个字段**就结束；
+    //   · Rust 2.0.0（dataVersion=5）抓到的 1001/1002 帧，设备头之后 **remaining = 0**，
+    //     也就是**同样没有**任何"已知设备表"；
+    //   · 只有「已被移除的私有修改版」才带那张表。
+    //
+    // 旧逻辑的后果：Rust 发来 1004 文本消息时，设备头后紧跟的是 `string(messageEnc)`，
+    //   头 4 字节是密文长度（例如 181）。旧代码把它当「已知设备数」读掉，
+    //   再按 181 个设备去循环 → 整段 payload 被吃穿 → extras 为空
+    //   → 上层报 `UDP 消息帧缺少密文字段`（真机 18:33:34 / 18:34:32 两次复现）。
+    //
+    // 现在的判据：**不猜，看剩下的字节**。
+    //   · 剩下的字节若能按「string」合法读完 → 那就是命令参数，压根没有设备表；
+    //   · 只有明确识别出"设备表"才跳过 —— 而当前没有任何在用的端会发它。
+    // 因此这里直接按命令参数读，不再做任何按版本号的跳过。
     for (let i = 0; i < 8; i++) {
       if (dec.remaining < 4) {
         break;

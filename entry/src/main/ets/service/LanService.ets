@@ -15,7 +15,7 @@
  *
  * 为什么不再是"Service"：鸿蒙没有前台 Service，后台只有长时任务这一条通道，
  * 而长时任务的 dataTransfer 类型带「10 分钟无进度即取消」的硬约束。
- * **本项目的决策是不做后台保活**（vivi 2026-09-30）：需要传输时手动打开应用即可。
+ * **本应用不做后台保活**：需要传输时手动打开应用即可。
  * 于是本类变成"由 EntryAbility 持有生命周期的单例"，只在应用可见期间提供服务。
  *
  * ## 与 Android 的互通性
@@ -190,7 +190,7 @@ export class ChatMessage {
    *   相册条目与点击入口，修「删一张整批失效」），但界面上一个气泡一条显得碎。
    *   有了批号，UI 可以把同批的 N 条**聚合成一个气泡**、显示成宫格缩略图，
    *   而组内每条仍各自独立记账 —— 显示聚合 ≠ 记账聚合。
-   *   （vivi 2026-10-02：「接受的图片和视频是否可以在一个气泡里显示多个缩略图」）
+   *   
    *
    * 空串 = 不属于任何批次（单发、发送方向、文本消息、以及 5.0.55 之前的历史数据），
    * 这种消息在 UI 里各自成一个气泡 —— 与改动前行为完全一致。
@@ -228,7 +228,7 @@ export class ChatGroup {
 
 /** 聊天记录上限，防止长时间运行把内存吃满 */
 /// ★★ 5.1.63 B2：200 → 1000。
-///   vivi 2026-10-05 真机：批量发 429 个文件，清单 [425/425] 全部收到并落盘，
+///   真机实测：批量发 429 个文件，清单 [425/425] 全部收到并落盘，
 ///   但聊天记录只留下 200 条 ⇒ 前 225 条被 chatRing.shift() 挤掉
 ///   ⇒ 日志「[相册] 新消息 0 -> 200」⇒ 用户以为「只收到 200 张」。
 ///   ★ 这是**内存态环形缓冲**条数，与「文件是否落盘」无关，两者不要混。
@@ -322,7 +322,7 @@ export class LanService implements ChannelHandler {
   private listeners: Array<(s: ServiceSnapshot) => void> = [];
   private logRing: string[] = [];
   // ---------------- 5.0.49：日志落盘（闪退取证） ----------------
-  // 背景：vivi 真机「接收图片有概率闪退，重新打开后日志就消失了」——
+  // 背景：真机出现「接收图片有概率闪退，重新打开后日志就消失了」——
   //       logRing 只在内存里，进程一崩证据就全没了，只能靠猜。
   /** 本次会话的日志文件（应用沙箱内），崩溃后依然留在磁盘上 */
   private logFile: string = '';
@@ -345,7 +345,7 @@ export class LanService implements ChannelHandler {
    *
    * ## 为什么不能拼进 `transferText`
    *   5.1.49 把 `接收 ${nm}` 拼成一个字符串给 `Text`，ArkUI **在空格处自动折行**
-   *   ⇒ 「接收」独占第一行、文件名被挤到第二行且再次截断（vivi 截图）。
+   *   ⇒ 「接收」独占第一行、文件名被挤到第二行且再次截断。
    * ★ 「同一段文本」≠「视觉同一行」—— 要保证同行，必须是**两个独立组件**。
    */
   private verbText: string = '';
@@ -363,7 +363,7 @@ export class LanService implements ChannelHandler {
    * ⚠️⚠️ **为什么不能只看 `run.lock` 存不存在**（这是 5.0.49 一直以来的 bug）：
    *   `initLogFile` 在**同一次启动的末尾**又 `openSync(run.lock, CREATE|TRUNC)`
    *   把它写回来 ⇒ 下次启动 `accessSync` **必然为 true**
-   *   ⇒ `prevCrashed` **每次启动都是 true** ⇒ 提示**每次都弹**（vivi 21:5x 反馈）。
+   *   ⇒ `prevCrashed` **每次启动都是 true** ⇒ 提示**每次都弹**。
    *
    * ★ 正确口径 = 「**上次退出时没走到 `markCleanExit`**」——
    *   那正是闪退的定义。所以：**lock 存在 ⇒ 本次启动写 `crash.flag`**，
@@ -411,7 +411,7 @@ export class LanService implements ChannelHandler {
    * ★★ `emit()` 是**同步**把快照推给所有监听者，而监听者（Index.onSnapshot）
    *   里又可能调回页面层方法；页面的 `flushAutoSave()` 每步都 `logAuto()`，
    *   而 `logAuto()` 是**打完日志立刻 emit()** 的。于是一条完整的同步互相递归
-   *   就成立了（vivi 2026-10-02 真机实测：同一秒刷出 200 条同一句
+   *   就成立了（真机实测：同一秒刷出 200 条同一句
    *   「队列 1 项暂未解析出沙箱路径」，恰好把 200 条容量的日志环整个填满，
    *   紧接着传输就彻底不动了）：
    *
@@ -538,7 +538,7 @@ export class LanService implements ChannelHandler {
   /**
    * **节流版 emit** —— 只给「高频进度类」刷新用，终态仍走上面的立即版。
    *
-   * 背景（vivi 2026-10-01 真机：「传输过程中手机界面很卡」）：
+   * 背景：
    * `emit()` 会把整页快照重新下发（UI 侧 `this.snapshot = s` → 整页重渲染）。
    * 一次大文件传输会触发：
    *   · 进度上报：1101 路径约 100 次（每 1% 一次）；1110 路径每片 1 次 × 16
@@ -597,7 +597,7 @@ export class LanService implements ChannelHandler {
   /**
    * 5.0.49：把一行日志追加到沙箱内的日志文件。
    *
-   * ⚠️ 为什么必须落盘：vivi 真机反馈「接收图片有概率闪退，重新打开后日志就消失了」
+   * ⚠️ 为什么必须落盘：真机出现「接收图片有概率闪退，重新打开后日志就消失了」
    *    —— `logRing` 只在内存里，进程一崩就全没了，等于**没有任何证据**。
    *    现在句柄常开、每行一次 writeSync（纯 syscall，微秒级，不拖慢传输），
    *    崩溃时至少能保住最后一段。
@@ -663,7 +663,7 @@ export class LanService implements ChannelHandler {
     this.crashFlag = `${ctx.filesDir}/crash.flag`;
     // ★ 5.1.10：**「上次是否闪退」只看 `crash.flag`**，不再看 `run.lock` 存不存在 ——
     //   `run.lock` 会在本次启动末尾被重写，它的存在**永远**为真
-    //   ⇒ 用它当判据 = 每次启动都判成闪退（5.0.49 起的 bug，vivi 21:5x 反馈）。
+    //   ⇒ 用它当判据 = 每次启动都判成闪退。
     //   ★ flag 的完整生命周期（**三步缺一不可**）：
     //     ① 本行读它 —— 存在 = 上次闪退（下面进 if 取现场）
     //     ② 函数末尾写它（见 S4）—— 「本次会话已起来」
@@ -743,7 +743,7 @@ export class LanService implements ChannelHandler {
    */
   markCleanExit(): void {
     // ★ 5.1.10：**必须同时删 `crash.flag`** —— 只删 `run.lock` 的话，
-    //   flag 会留下 ⇒ 下次启动仍然判成「上次闪退」⇒ 提示反复弹（vivi 21:5x）。
+    //   flag 会留下 ⇒ 下次启动仍然判成「上次闪退」⇒ 提示反复弹。
     if (this.crashFlag.length > 0) {
       try {
         fileIo.unlinkSync(this.crashFlag);
@@ -1274,7 +1274,7 @@ export class LanService implements ChannelHandler {
   /**
    * ★★ 5.1.65：批量写相册索引 —— 存相册时**一次落盘**，不是每张一次。
    *
-   * ## 为什么（vivi 2026-10-05 真机实测：426 张批量，每批点确认后卡 2~4 秒）
+   * ## 为什么
    *   原来每存一张图都调 `setAlbumIndex` → `persistAlbumIndex` + `persistAlbumRot`
    *   各**全量遍历** `albumMap` / `albumRotMap` 再 `flush()`。
    *   ⇒ 一批 40 张 = **160 次全量写**（表里还有 400+ 条历史），
@@ -1314,7 +1314,7 @@ export class LanService implements ChannelHandler {
   /**
    * ★★ 5.1.66 C2：批量补缩略图索引 —— **只进内存，落盘交给防抖**。
    *
-   * ## 为什么（vivi 2026-10-05 真机：400+ 张缩略图生成时卡顿）
+   * ## 为什么
    *   原来每预生成一张缩略图就 `await setThumbOnly(...)`
    *   ⇒ 内部 `persistAlbumIndex` + `persistAlbumRot` 各**全量遍历** + flush
    *   ⇒ **400 张 = 800 次全量写**，而表只多了 400 条。
@@ -1395,7 +1395,7 @@ export class LanService implements ChannelHandler {
   /**
    * 5.0.49：把**已经失效**的相册 URI 从索引里摘掉，但**保留缩略图**。
    *
-   * 场景（vivi 2026-10-02）：在系统相册里把那张图删了，我们记的 uri 就成了死链接 ——
+   * 场景：在系统相册里把那张图删了，我们记的 uri 就成了死链接 ——
    * 再点气泡会跳进一个空白相册页、还没有任何提示。
    * 只清 uri 不清缩略图：气泡还能显示小图（用缓存那份做应用内预览）。
    * ⚠️ 5.0.50 起**不会**再自动补存相册（historyToAlbum 已删）—— 用户删掉的就别再偷存回去。
@@ -1508,7 +1508,7 @@ export class LanService implements ChannelHandler {
    * 恢复默认设备名（设备市场名）。
    * 清除持久化的自定义名：LanConfig.userName 置空后，下一次 `localDeviceName()`
    * 会回退到 deviceInfo.marketName，对端下一轮广播即见市场名。
-   * 用于"之前手动改过、现在想回到默认"的场景（vivi 2026-09-30 要求）。
+   * 用于"之前手动改过、现在想回到默认"的场景。
    */
   async resetDeviceName(): Promise<void> {
     LanConfig.userName = '';
@@ -1599,6 +1599,10 @@ export class LanService implements ChannelHandler {
     //   201 降级路径落沙箱，导出体验与手机一致。少一个受限 ACL 权限 =
     //   发布 Profile 无需声明、隐私政策少一项、少一个驳回面。
     this.storage.init(`${ctx.filesDir}/LANShare`);
+    // ★★ 5.3.17：尝试切到「下载目录」静默直存（DocumentPickerMode.DOWNLOAD）。
+    //   PickerProbe 已在真机证实手机形态可用：秒回、无弹窗、可持久化读写。
+    //   失败会保留上面的沙箱 root（initDownloadDir 内部吞异常），接收链路不受影响。
+    await this.storage.initDownloadDir(ctx);
     // ★ 5.1.79：系统分享进来的文件先落盘到 `share_inbox` 中转目录。
     //   放在这里是因为这是**第一次拿到 filesDir** 的时机 ——
     //   放早了（如 EntryAbility.onCreate）ctx 还没就绪，init 会拿到空串。
@@ -1614,7 +1618,7 @@ export class LanService implements ChannelHandler {
     this.router.setStorage(this.storage);
     // 网页 → 手机的上传进度接到应用内浮层上。
     // 不接的话：网页传大文件时手机上完全没反馈、期间按钮还点不动，
-    // 用户只能干等，不知道是卡了还是在传（vivi 2026-09-30 反馈）。
+    // 用户只能干等，不知道是卡了还是在传。
     this.router.setOnUploadProgress(
       (received: number, total: number, name: string) => {
         this.onWebUploadProgress(received, total, name);
@@ -1625,7 +1629,7 @@ export class LanService implements ChannelHandler {
       });
     // 反方向：本机 -> 浏览器（网页端下载文件 / 手机「发到网页端」）的进度。
     // 字节是从本机发出去的，但发起方是浏览器，手机端以前完全没有反馈 ——
-    // 推文件给网页时浮层一片空白，用户只能看浏览器的下载条（vivi 2026-10-01 反馈）。
+    // 推文件给网页时浮层一片空白，用户只能看浏览器的下载条。
     this.router.setOnDownloadProgress(
       (sent: number, total: number, name: string) => {
         this.onWebDownloadProgress(sent, total, name);
@@ -1678,9 +1682,24 @@ export class LanService implements ChannelHandler {
     this.self.devPort = LanConfig.fileServerPort;
     // 关键：声明自己是鸿蒙端。原协议 Device.HARMONY_OS = 6
     this.self.devMode = DeviceMode.HARMONY_OS;
-    // ★ 5.3.0：私有修改版协议已移除 ⇒ 恒宣告 v4，对端才会用 v4 栈发过来
-    //   （广播 5 会让旧端按那一代发 1101/1110，而本机已无对应接收路径）
-    this.self.dataVersion = 4;
+    // ★ 5.3.16：本机宣告 v5。
+    //
+    // 历史包袱说明（改这条之前必须读）：
+    //   5.3.0 曾经**故意**恒写 4，注释理由是「广播 5 会让旧端按那一代发 1110 分段协议，
+    //   而本机已无对应接收路径」。那个"第 5 代"指的是**已移除的私有修改版**（1110 十六段并行）。
+    //
+    //   现在情况变了：本版实现的 v5 是 **LANShare-PC-Rust 2.0.0 的 -3 协议**
+    //   （与 v4 同构，只多 `resume` 字段与应答偏移表），不是当年那个 1110 私有版。
+    //   而真正的 1110 仍在 handlePrivateProtocol 里被显式拒绝（见下方 FS_SEG_FILE 分支），
+    //   所以"宣告 5 会招来 1110"这条风险已经不存在。
+    //
+    // 为什么必须改：
+    //   · Rust 端只有看到 `dataVersion >= 5` 才会用 v5 发过来；本机播报 4，
+    //     它就退回 v4 —— 于是电脑版把手机显示成「V4」，本机的 v5 接收路径也永远走不到。
+    //   · 官方 Android 1.3.1 与 Qt PC 的判据都是 `>= DATA_VERSION_4`（**没有** >=5 分支，
+    //     已核对源码：FileTransferManager.java:388 / LegacyFileTransfer.cpp:308），
+    //     所以它们看到 5 仍然走同一条 v4 路径，行为不变。
+    this.self.dataVersion = LCmd.DATA_VERSION_V5;
     this.self.uniqueUuid = LanService.ensureUuid(ctx);
     this.self.isIPv4 = true;
     this.self.lastSeenMs = Date.now();
@@ -1906,7 +1925,7 @@ export class LanService implements ChannelHandler {
     // ---- 收到「探测」立刻单播应答 ----
     // 对端广播 UDP_GET_DEVICES 就是在问「谁在线」。我们若不答，
     // 它只能等我们自己下一个 5s 周期心跳才知道有我们 —— 互相发现凭空慢半拍到一拍
-    // （vivi 2026-10-01：「发现设备有点慢，官方版也很慢」）。
+    // 。
     // 直接单播回一个 UDP_SET_DEVICES，一轮广播之内双方就都认识了。
     if (frame.cmd === LCmd.UDP_GET_DEVICES) {
       this.replyProbe(fromIp);
@@ -2452,7 +2471,7 @@ export class LanService implements ChannelHandler {
   }
 
   /**
-   * ★ 5.0.53（vivi 2026-10-02 要求）：一条文件传输记录 ——
+   * ★ 5.0.53：一条文件传输记录 ——
    *   **接收多个图片/视频时，每个媒体一条记录**；其它情况仍合并成一条。
    *
    * ⚠️ 为什么必须拆（这是「删一张，整批失效」的真根因）：
@@ -2465,7 +2484,7 @@ export class LanService implements ChannelHandler {
    *   拆成 N 条之后，每条消息天然对应一张图 —— 所有既有逻辑
    *   （缩略图 / 跳相册 / 删除 / ForEach key）自动正确，不需要再靠下标兜。
    *
-   * ⚠️ **只拆接收方向**（vivi 明确要求）：自己发出去的多张图仍是一条
+   * ⚠️ **只拆接收方向**：自己发出去的多张图仍是一条
    *   「已发送 N 个文件」—— 发送侧点气泡只是跳「文件」页，没有相册语义，
    *   拆开只会让聊天记录变啰嗦。
    *
@@ -2491,7 +2510,7 @@ export class LanService implements ChannelHandler {
       }
       return;
     }
-    // ★★ 5.3.2（vivi 2026-10-16）：**多文件（发送任意类型 / 接收非媒体）合并成「一个」气泡**。
+    // ★★ 5.3.2：**多文件（发送任意类型 / 接收非媒体）合并成「一个」气泡**。
     //   此前发送多文件、接收多个非媒体文件会各生成 N 个气泡，列表太长。
     //   现在统一走「单条消息 + 全部文件名」：
     //     content = label（「N 个文件」或单文件名）、files = 全部名字（\n 分隔）、batchId 空
@@ -2801,8 +2820,7 @@ export class LanService implements ChannelHandler {
    *
    * 由 UI 在 `aboutToAppear` 里调用 —— 这样用户**不必先点「开始共享」**
    * 也能看到历史消息。原来聊天记录只活在 `chatRing` 这个内存数组里，
-   * 退出应用即丢（vivi 2026-10-01：「消息页历史记录能不能保存？
-   * 现在每次退出 app 就清空了」）。
+   * 退出应用即丢（需要支持保存历史消息，不能每次退出应用就清空）。
    *
    * 位置用应用私有目录 `${filesDir}/chat_history.json`：
    *   - 一定可写（不像「下载」目录要用户授权）；
@@ -2982,7 +3000,7 @@ export class LanService implements ChannelHandler {
    * 「设备离线」是靠「`DEVICE_OFFLINE_MS` 内没再收到心跳」判定的，而那一刻
    * **没有任何事件发生** —— 没有事件就不会 emit，UI 自然不刷新。
    * 原来只能等下一次别人发包（可能几十秒后）顺带刷新，用户看到的就是
-   * 「对方设备都关了，列表里还挂着十几秒」（vivi 2026-10-01 反馈）。
+   * 「对方设备都关了，列表里还挂着十几秒」。
    */
   private startDeviceSweep(): void {
     if (this.sweepTimer !== -1) {
@@ -3220,7 +3238,21 @@ export class LanService implements ChannelHandler {
     if (ProtoIO.beInt(first4) === LCmd.NEW_VERSION_4) {
       this.pushLog('协议代次：v4（裸序列化，无混淆）');
       this.emit();
-      await this.handleV4(channel);
+      await this.handleV4(channel, LCmd.NEW_VERSION_4);
+      return;
+    }
+    // ---- 0b. v5 分流 ----
+    // Rust 版（LANShare-PC-Rust 2.0.0）用 -3 打头，**其余字节布局与 v4 完全一致**，
+    // 只有两处增量：清单里的 `resume` 字段、以及应答可能多带一个续传偏移 JSON。
+    //
+    // ⚠️ 这一段必须放在下面「1101 私有修改版拒绝」之前：
+    //   两者都以「裸 int」打头，但 -3 是**负数标记**、1101 是**正数命令字**，
+    //   数值上不会撞；真正的风险是漏了这一支 ⇒ v5 连接掉进旧版 DataEnc 分支，
+    //   被按 12 字节混淆头解析，表现是「能发现设备、一传就断」。
+    if (ProtoIO.beInt(first4) === LCmd.NEW_VERSION_5) {
+      this.pushLog('协议代次：v5（裸序列化 + 续传偏移表）');
+      this.emit();
+      await this.handleV4(channel, LCmd.NEW_VERSION_5);
       return;
     }
     // 1101/1105/1110 是私有修改版协议的帧命令字：MAGIC 之后首个 4 字节即帧命令字
@@ -3382,25 +3414,29 @@ export class LanService implements ChannelHandler {
   // ------------------------------------------------------------------
 
   /**
-   * 处理 v4 连接。调用前提：NEW_VERSION_4 这 4 字节已被读走。
+   * 处理 v4 / v5 连接。调用前提：分隔标记这 4 字节已被读走。
    *
-   * 字节序列见 service/FileTransfer.ets 头部注释（已与
-   * FileSend.send / FileServer.handleVersion1 逐行对齐）。
+   * @param marker `LCmd.NEW_VERSION_4`(-2) 或 `LCmd.NEW_VERSION_5`(-3)。
+   *   两者**后续字节布局相同**，marker 只用来决定两件事：
+   *     ① 应答 `1102` 要不要附带续传偏移 JSON（v5 一律附带）；
+   *     ② 日志里如实标明代次，便于排障。
+   *   字节序列见 service/FileTransfer.ets 头部注释。
    */
-  private async handleV4(channel: TcpChannel): Promise<void> {
+  private async handleV4(channel: TcpChannel, marker: number): Promise<void> {
+    const isV5: boolean = marker === LCmd.NEW_VERSION_5;
     const devJson: string | null = await ProtoIO.readString(channel, 15000);
     if (devJson === null) {
       // 走到这里只有两种可能：4 字节长度前缀不合法（>8MB 或读不全），或者对端没发完就断了。
       // 必须留痕 —— 这条路径会直接关掉连接，客户端看到的是「对端未应答（连接中断）」，
       // 不给原因的话，两端都只能猜。
-      this.pushLog('v4 建链失败：设备信息长度非法或连接中断，已断开');
+      this.pushLog('v4/v5 建链失败：设备信息长度非法或连接中断，已断开');
       this.emit();
       return;
     }
     const peer: LanDevice | null = DeviceCodec.fromJson(devJson);
     if (peer === null) {
       const head: string = devJson.length > 200 ? `${devJson.substring(0, 200)}…` : devJson;
-      this.pushLog(`v4 建链失败：设备 JSON 解析不出来（${devJson.length}B）${head}`);
+      this.pushLog(`v4/v5 建链失败：设备 JSON 解析不出来（${devJson.length}B）${head}`);
       this.emit();
       return;
     }
@@ -3409,22 +3445,22 @@ export class LanService implements ChannelHandler {
       peer.devIp = channel.remoteIp;
     }
     this.trackPeer(peer);
-    this.pushLog(`v4 连接来自 ${peer.devName} (${peer.devIp})`);
+    this.pushLog(`${isV5 ? 'v5' : 'v4'} 连接来自 ${peer.devName} (${peer.devIp})`);
     this.emit();
 
     const cmd: number | null = await ProtoIO.readInt(channel, 15000);
     if (cmd === null) {
-      this.pushLog('v4 建链后等待命令超时，已断开');
+      this.pushLog('v4/v5 建链后等待命令超时，已断开');
       this.emit();
       return;
     }
-    this.pushLog(`v4 命令码 ${cmd}`);
+    this.pushLog(`${isV5 ? 'v5' : 'v4'} 命令码 ${cmd}`);
     this.emit();
     switch (cmd) {
       case LCmd.FS_SHARE_FILE:
         // 记下对端 IP：传输成功后要在消息页插一条文件记录，peerIp 只有这里拿得到
         this.transferPeerIp = peer.devIp;
-        await FileTransfer.receive(channel, peer, this.storage,
+        await FileTransfer.receive(channel, peer, this.storage, marker,
           (r: TransferReport) => this.onTransferReport(r));
         break;
       case LCmd.FS_MESSAGE:
@@ -3571,20 +3607,19 @@ export class LanService implements ChannelHandler {
       const verb: string = r.direction === 'send' ? '发送' : '接收';
       // ★ 5.1.41：标题行只放「动词 + 文件名」。
       //   百分比由浮层右侧独立显示、计数与容量移到下一行 ⇒
-      //   长文件名不再把百分比顶出可视区（vivi 实测「连百分比都看不见」）。
+      //   长文件名不再把百分比顶出可视区。
       // ★ 5.1.43：文件名兜底 —— 为空时给个可读的兜底名，
       //   否则标题行会只剩「接收 」，且完成提示的文件名也空。
       // ★ 5.1.45：标题**只放文件名**（动词移到副行）。
       //   原来 `接收 <长文件名>` 换行后「接收」独占第一行、文件名被挤到第二行
-      //   （vivi 截图），观感很差。
+      //   ，观感很差。
       const nm: string = r.fileName.length > 0 ? r.fileName : '文件';
       // ★ 5.1.50：动词**不再拼进 transferText**（拼进去 ArkUI 会在空格处折行）
       this.snapshot.verb = '接收';
       this.snapshot.transferText = nm;
       this.snapshot.transferPercent = r.percent;
       this.snapshot.transferDone = false;
-      // ★ 5.1.44：**按 `isSeg` 决定要不要显示 `i/n`**（5.1.43 一刀切去掉是错的，
-      //   vivi 反馈「多个文件时也不显示 i/n 了」）。
+      // ★ 5.1.44：**按 `isSeg` 决定要不要显示 `i/n`**（不能一刀切去掉）。
       //   · `isSeg=true`（分片）：`fileIndex/fileCount` 是**片数**（典型 16），
       //     显示 `0/16` 会被误读成 16 个文件 ⇒ 只显示容量。
       //   · `isSeg=false`（多文件）：是「第 i 个 / 共 n 个文件」⇒ 应当显示。
@@ -3636,7 +3671,7 @@ export class LanService implements ChannelHandler {
     if (r.message.length > 0) {
       // 只调用 setMessage —— 它内部已经 pushLog 过了。
       // 之前这里 pushLog + setMessage 各来一次，同一条错误在日志里出现两遍，
-      // 真机截图看起来像「失败了两次」，白浪费一轮排查。
+      // 日志里看起来像「失败了两次」，白浪费一轮排查。
       this.setMessage(r.message);
     }
     // 传输成功 -> 在「消息」页留一条文件记录，点一下能跳到「文件」页。
@@ -3650,7 +3685,10 @@ export class LanService implements ChannelHandler {
       // ★ 5.1.87：**发送方向也带上** —— lastTransferSummary 已在上面两条分支里
       //   分别算好（接收/发送成功 = showDoneFloat 内设；失败 = else 分支置空），
       //   所以这里不再按 incoming 分流。
-      this.appendFileChat(incoming, r.peer, this.transferPeerIp, r.fileName,
+      // ★ 5.3.22：peerIp 优先取上报自带的（群发并发时每条对应各自设备，
+      //   全局 transferPeerIp 会被最后一台覆盖导致气泡串台）；为空才回退全局。
+      const bubbleIp: string = r.peerIp.length > 0 ? r.peerIp : this.transferPeerIp;
+      this.appendFileChat(incoming, r.peer, bubbleIp, r.fileName,
         r.fileNames, incoming ? 'device' : 'app',
         this.lastTransferSummary);
     }
@@ -3716,15 +3754,105 @@ export class LanService implements ChannelHandler {
     this.setMessage(`开始发送 ${files.length} 个文件到 ${dev.devName}`);
     this.emit();
     try {
-      // ★ 出站协议：恒走 v4 裸序列化（5.3.0 起不再按对端代次分流）。
-      //   官方 handleVersion 对「cmd 不是 -2 且 dataVersion>=4」的包只会回
-      //   「不支持的版本」并丢弃 —— 除 v4 握手外的帧式都发不过去。
+      // ★ 出站协议：按对端宣称的 dataVersion 选代次。
+      //   · 对端 >= 5（LANShare-PC-Rust 2.0.0 起）→ 走 v5（-3 + resume + 偏移表）；
+      //   · 其余（Android 1.2.x/1.3.x、Qt PC、老版鸿蒙）→ 走 v4（-2，原样不动）。
+      //   两者线上字节**只差 marker 与两个续传相关字段**，互发不会串味。
       // encData 固定 false：Android 端读的是本地偏好 PreConfig.ENC_DATA，
       // 默认未开启；鸿蒙侧跟随默认值以保证互通。
-      this.pushLog(`出站协议：v4（对端 dataVersion=${dev.dataVersion ?? 0}）`);
+      const peerVersion: number = dev.dataVersion ?? 0;
+      const marker: number = peerVersion >= LCmd.DATA_VERSION_V5
+        ? LCmd.NEW_VERSION_5 : LCmd.NEW_VERSION_4;
+      this.pushLog(`出站协议：${marker === LCmd.NEW_VERSION_5 ? 'v5' : 'v4'}（对端 dataVersion=${peerVersion}）`);
       this.emit();
-      return await FileTransfer.send(this.self, dev, files, false,
+      return await FileTransfer.send(this.self, dev, files, false, marker,
         (r: TransferReport) => this.onTransferReport(r));
+    } finally {
+      this.transferBusy = false;
+      this.emit();
+    }
+  }
+
+  /**
+   * ★ 5.3.22：把同一批文件群发给多台在线设备（照 Android a6aacf4 的 fileSendGroup）。
+   *
+   * 与单发 sendFiles 的差别：
+   * - 目标是一组设备，每台在 FileTransfer.sendGroup 里拿独立副本并行发（上限 4）；
+   * - **从设备表现取每台最新地址**，不用 UI 传来的快照（Android：点"所有设备"时
+   *   现取在线表，快照每秒刷一次，看到点到之间可能有设备掉线）；
+   * - 连接/传输失败**不逐台弹 Toast**（N 台离线会叠 N 条），改为按送达台数合并提示；
+   * - 全局 transferBusy 覆盖整个群发，期间再点发送会被挡，天然实现"同设备串行"。
+   *
+   * @param targets UI 选中的设备（可能过期，内部按 uniqueUuid/devIp 取最新快照）
+   * @param files   待发文件，原数组不会被修改
+   * @returns 成功送达的台数
+   */
+  async sendFilesToGroup(targets: LanDevice[], files: OutgoingFile[]): Promise<number> {
+    if (!this.isRunning) {
+      this.setMessage('请先点「开始共享」再发送');
+      return 0;
+    }
+    if (files.length === 0 || targets.length === 0) {
+      return 0;
+    }
+    if (this.transferBusy) {
+      this.setMessage('已有传输在进行中，请等待完成');
+      return 0;
+    }
+
+    // 现取在线表：用 UI 给的 key 到设备表里换最新对象，过滤掉已下线的
+    const fresh: LanDevice[] = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < targets.length; i++) {
+      const t: LanDevice = targets[i];
+      const uid: string = t.uniqueUuid ?? '';
+      const ip: string = t.devIp ?? '';
+      const key: string = uid.length > 0 ? uid : ip;
+      if (key.length === 0 || seen.has(key)) {
+        continue;
+      }
+      const latest: LanDevice | undefined = this.devices.get(key);
+      const dev: LanDevice = latest === undefined ? t : latest;
+      if ((dev.devIp ?? '').length === 0) {
+        continue; // 已下线 / IP 未知，跳过，不逐台报错
+      }
+      seen.add(key);
+      fresh.push(dev);
+    }
+    if (fresh.length === 0) {
+      this.setMessage('所选设备都已离线，没有可发送的目标');
+      return 0;
+    }
+
+    this.transferBusy = true;
+    this.setMessage(`开始群发 ${files.length} 个文件到 ${fresh.length} 台设备…`);
+    this.emit();
+    try {
+      const markerFor = (t: LanDevice): number =>
+        (t.dataVersion ?? 0) >= LCmd.DATA_VERSION_V5
+          ? LCmd.NEW_VERSION_5 : LCmd.NEW_VERSION_4;
+      const oks: boolean[] = await FileTransfer.sendGroup(
+        this.self, fresh, files, false, markerFor,
+        (r: TransferReport) => this.onTransferReport(r));
+      let okCount: number = 0;
+      for (let i = 0; i < oks.length; i++) {
+        if (oks[i]) {
+          okCount++;
+        }
+      }
+      const fail: number = fresh.length - okCount;
+      // 合并提示：不逐台弹，只在最后给一句总账
+      const summary: string = fail === 0
+        ? `已群发到 ${okCount} 台设备`
+        : `已送达 ${okCount} 台，${fail} 台失败`;
+      this.setMessage(summary);
+      Log.i(TAG, `群发完成：${summary}（文件 ${files.length} 个）`);
+      return okCount;
+    } catch (e) {
+      const err: Error = e as Error;
+      Log.e(TAG, `群发异常: ${err.message}`);
+      this.setMessage(`群发异常：${err.message}`);
+      return 0;
     } finally {
       this.transferBusy = false;
       this.emit();
@@ -3761,7 +3889,7 @@ export class LanService implements ChannelHandler {
       ? `${LanService.fmtSize(received)} / ${LanService.fmtSize(total)}`
       : `已收 ${LanService.fmtSize(received)}`);
     this.updateSpeed(received);
-    // ★★ 5.1.24（vivi 12:24 观测驱动）：**立即 emit 改为 emitThrottled**。
+    // ★★ 5.1.24：**立即 emit 改为 emitThrottled**。
     //   原来每次进度上报都 emit ⇒ @State 变化 ⇒ ArkUI **重建整个页面**，
     //   而 HTTP 上传循环每 2MB 让一帧 —— 那一帧里整页重建耗时可观
     //   ⇒ 主线程反复占满 ⇒ 实测网页上传只有 17MB/s，且「进度条超级卡」。
@@ -3784,7 +3912,7 @@ export class LanService implements ChannelHandler {
   /**
    * ★★ 5.1.28：**先显示完成态，1.5 秒后再清空**。
    *
-   * 【为什么要改】vivi 13:04 反馈「传输完 App 没提示，网页端有」。
+   * 【为什么要改】「传输完 App 没提示，网页端有」。
    *   App 端的传输提示是**浮层**（`transferFloat`），而原来这里第一行就
    *   `transferText = ''` ⇒ 浮层在结束那一瞬直接消失，**从来没有完成态**。
    *   （消息页那条 `appendFileChat(..., 'web')` 记录是另一回事，要切页才看见。）
@@ -3836,7 +3964,7 @@ export class LanService implements ChannelHandler {
   /**
    * ★★ 5.1.53：本次传输的**平均速度**（总量 / 耗时）。
    *
-   * ## 为什么调低了门限（vivi 实测「小文件不显示速度」）
+   * ## 为什么调低了门限
    *   原来有 `if (dt < 200) return ''`，而**小文件恰恰 `dt` 极小**：
    *   19.8 KB 在局域网只要 1~5 ms、129.6 KB 约 2~8 ms
    *   ⇒ 全部被这道门槛丢掉 ⇒ 气泡里只显示大小、没有速度
@@ -3927,7 +4055,9 @@ export class LanService implements ChannelHandler {
       this.snapshot.verb = '';
       this.resetSpeed();
       this.emit();
-    }, 5000);   // ★ 5.1.50：vivi 要求完成浮窗保留 **5 秒**（原 3000ms）
+    // ★ 5.3.18：完成浮窗时间缩短 —— 5 秒 → 2 秒。
+    //   仍保留「非空 → 空」跳变（文件页自动刷新信号），只是提前清空。
+    }, 2000);
   }
 
   private static fmtSize(n: number): string {
@@ -3975,7 +4105,7 @@ export class LanService implements ChannelHandler {
       this.pushLog(`已发送到网页端：${label}（${LanService.fmtSize(totalBytes)}）`);
       // ★ 5.2.16：与「网页上传」对称 —— 发出去的也留一条气泡。
       //   此前这里只有 pushLog，消息页完全看不到「发过什么给网页」
-      //   （vivi 2026-10-16：「网页收发文件没有气泡」）。
+      //   。
       //   ⚠️ outgoing 不走「每个媒体一条」的拆分（那个分支只对 incoming 生效）
       //      ⇒ 传单个名字 = 一条气泡，与单文件发送一致。
       this.appendFileChat(false, '网页端', '', label, [label], 'web',
@@ -4005,7 +4135,7 @@ export class LanService implements ChannelHandler {
    * ★★ 5.1.60：把**用户授权选取的文件 URI** 直接推给网页端，**不做任何复制**。
    *
    * 为什么不再走 `stageForWeb()`：那个函数把整份文件复制到
-   * `saveRoot/网页待下载/` 且**从不清理** ⇒ 沙箱里永久留下一份（vivi 明确不接受）。
+   * `saveRoot/网页待下载/` 且**从不清理** ⇒ 沙箱里永久留下一份。
    *
    * 现在网页端单文件走 `GET /stagefile/<名>?uri=…`，
    * 由 `HttpRouter.stageFile()` 用 `fileIo.openSync(uri)` 直接流式发送 ⇒ **零落盘**。

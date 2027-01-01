@@ -18,7 +18,8 @@
  * 走系统文件选择器（DocumentViewPicker）拿到的 URI 可直接 `fileIo.openSync`，
  * 不需要任何存储权限 —— 这是鸿蒙"用户授权目录"模型的标准姿势。
  */
-import { fileIo, Environment } from '@kit.CoreFileKit';
+import { fileIo, Environment, picker, fileUri } from '@kit.CoreFileKit';
+import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { FileKinds } from '../core/FileTypes';
 import { Log } from '../core/Logger';
@@ -61,6 +62,65 @@ export class FileStorage {
       // 已存在会抛，忽略
     }
     Log.i(TAG, `保存根目录 = ${this.root}（${this.describe}）`);
+  }
+
+  /**
+   * ★★ 5.3.17：手机形态「静默直存下载目录」——DocumentPickerMode.DOWNLOAD。
+   *
+   * 背景：
+   *   过去的结论是「手机没有静默写系统下载目录的通道」，只能用 Environment.getUserDownloadDir()
+   *   （依赖 SysCap FolderObtain，官方仅 PC/2in1/平板提供），手机上 canIUse()=false，
+   *   于是所有接收文件只能落沙箱、再让用户手动「另存为」。
+   *   但 CoreFileKit 的 DocumentViewPicker 有 DOWNLOAD 模式：
+   *     const opts = new picker.DocumentSaveOptions();
+   *     opts.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
+   *     const uris = await new picker.DocumentViewPicker(ctx).save(opts);
+   *   在手机上**静默返回** `Download/<包名>/` 目录 URI —— 不弹选择框、不需要 user_grant 权限，
+   *   且该目录（应用自己的专属下载目录）可持久化直接 fileIo 读写。
+   *   PickerProbe-signed.hap 已在真机证实：save() 秒回无弹窗、写入/读回一致、目录可列。
+   *
+   * 设计：
+   *   · init() 先把 root 设为沙箱（永远可用）；本方法尝试成功后**覆盖**为 Download 目录；
+   *   · 任何异常都吞掉、保留沙箱 —— 绝不让一个 picker 异常毁掉整个接收链路；
+   *   · 拿到的是目录 URI（不是文件），拼 FileUri 取 .path 作为 root，后续分类子目录照旧。
+   *
+   * 必须由 UIAbilityContext 在 UI 线程调用（startSharingInner 的 ctx 即满足）。
+   */
+  async initDownloadDir(ctx: common.UIAbilityContext): Promise<boolean> {
+    try {
+      const opts: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+      opts.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
+      const vp: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+      const uris: string[] = await vp.save(opts);
+      if (uris === undefined || uris.length === 0 || uris[0].length === 0) {
+        this.fallbackWhy = 'DOWNLOAD 模式未返回目录';
+        Log.w(TAG, `DOWNLOAD 直存不可用：${this.fallbackWhy}`);
+        return false;
+      }
+      const dirUri: string = uris[0];
+      const dirPath: string = new fileUri.FileUri(dirUri).path;
+      if (dirPath.length === 0) {
+        this.fallbackWhy = 'DOWNLOAD 目录 URI 解析为空';
+        Log.w(TAG, `DOWNLOAD 直存不可用：${this.fallbackWhy}`);
+        return false;
+      }
+      // 确认目录真的可写（mkdir 幂等），再切换 root，避免切到一个写不进的路径
+      try {
+        fileIo.mkdirSync(dirPath, true);
+      } catch (e) {
+        // 目录多半已存在；真写不进去会在第一条文件落盘时暴露，届时仍有沙箱日志佐证
+      }
+      this.root = dirPath;
+      this.location = SaveLocation.DOWNLOAD;
+      this.fallbackWhy = '';
+      Log.i(TAG, `DOWNLOAD 直存目录 = ${dirPath}（${dirUri}）`);
+      return true;
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      this.fallbackWhy = `DOWNLOAD 模式失败（${err.code}）`;
+      Log.w(TAG, `DOWNLOAD 直存不可用：${this.fallbackWhy} ${err.message}`);
+      return false;
+    }
   }
 
   /**
@@ -121,7 +181,9 @@ export class FileStorage {
   /** 人类可读的位置说明，直接展示到 UI */
   get describe(): string {
     if (this.location === SaveLocation.DOWNLOAD) {
-      return '下载/LANShare';
+      // ★ 5.3.18：真实路径是系统按包名给的 Download/<包名>（很长），
+      //   UI 只显示友好短路径；完整真实路径在 initDownloadDir 的 Log 里保留排障。
+      return '/Download/LANShare局域网互传';
     }
     if (this.location === SaveLocation.SANDBOX) {
       const why: string = this.fallbackWhy.length > 0 ? `：${this.fallbackWhy}` : '';
@@ -181,12 +243,97 @@ export class FileStorage {
     }
     return out;
   }
+
+  // ==================================================================
+  // 断点续传暂存（v5）
+  // ==================================================================
+
+  /**
+   * 续传暂存目录名。与 Rust 端同名，语义一致：
+   * `<保存根目录>/.lanshare_resume/<fileId>.part`
+   *
+   * ⚠️ 只放**已收好但没凑齐**的字节，凑齐后立刻改成正式文件名，
+   * 所以这个目录正常应该是空的/只有几条正在传的残片。
+   */
+  static readonly RESUME_DIR: string = '.lanshare_resume';
+
+  /** 暂存目录的绝对路径（按需创建） */
+  resumeDir(): string {
+    const dir: string = `${this.root}/${FileStorage.RESUME_DIR}`;
+    FileStorage.mkdirs(dir);
+    return dir;
+  }
+
+  /**
+   * 查某个 fileId 已经暂存了多少字节。
+   *
+   * ⚠️ 这个数字会**原样回给发送方**当续传起点，所以必须与磁盘真实长度一致；
+   *   拿不到就返回 0（让对端从头发），绝不能返回一个"猜的"数字 ——
+   *   起点错了会拼出坏文件，而且两端都以为成功。
+   */
+  resumeOffset(resumeDirPath: string, fileId: string): number {
+    if (fileId.length === 0) {
+      return 0;
+    }
+    const p: string = `${resumeDirPath}/${FileStorage.sanitize(fileId)}.part`;
+    try {
+      return fileIo.statSync(p).size;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  /**
+   * 清理暂存目录里**过期**的残片（超过 maxAgeMs 没动过）。
+   *
+   * 不清理的后果：用户每次传一半就断，攒一堆永远用不上的 .part 占空间，
+   * 而且下次同名 fileId 撞上时会从一个"陈旧偏移"续，拼出坏文件。
+   */
+  sweepResume(maxAgeMs: number): void {
+    const dir: string = this.resumeDir();
+    let names: string[] = [];
+    try {
+      names = fileIo.listFileSync(dir);
+    } catch (e) {
+      return;
+    }
+    const now: number = Date.now();
+    let removed: number = 0;
+    for (let i = 0; i < names.length; i++) {
+      const p: string = `${dir}/${names[i]}`;
+      try {
+        const st: fileIo.Stat = fileIo.statSync(p);
+        const mtime: number = st.mtime * 1000;
+        if (now - mtime > maxAgeMs) {
+          fileIo.unlinkSync(p);
+          removed++;
+        }
+      } catch (e) {
+        // 单个文件失败不影响其它
+      }
+    }
+    if (removed > 0) {
+      Log.i(TAG, `续传暂存清理：删除 ${removed} 个过期 .part`);
+    }
+  }
+
+  /** 删掉某个 fileId 的残片（传输成功、或校验失败要重来时） */
+  dropResume(resumeDirPath: string, fileId: string): void {
+    if (fileId.length === 0) {
+      return;
+    }
+    try {
+      fileIo.unlinkSync(`${resumeDirPath}/${FileStorage.sanitize(fileId)}.part`);
+    } catch (e) {
+      // 不存在就算了
+    }
+  }
 }
 
 /**
  * ★★ 5.1.51：**魔数（magic number）类型探测 + 错后缀纠正**。
  *
- * ## 为什么需要（vivi 反馈：`扫描全能王 2026-10-01 09.47.jpg (1)` 仍被当文件）
+ * ## 为什么需要
  *   前面 5.1.48 / 5.1.50 都在**修后缀字符串的解析**（剥 ` (n)` / `rtrim`），
  *   但那只是「后缀写对时能不能读对」。本类解决的是**另一类问题**：
  *   **后缀本身就是错的**（对方把 jpg 命名成 `.png` / `.dat` / 没有后缀）。
@@ -371,7 +518,7 @@ export class MagicType {
    * ★★ 5.1.54：**同一媒体类型的「等价后缀组」** —— 判「末尾后缀对不对」的唯一标准。
    *
    * ## 为什么需要它
-   *   vivi 定的规则是「后缀正确就不管，不正确就把正确后缀**加到文件名最后**」。
+   *   规则是「后缀正确就不管，不正确就把正确后缀**加到文件名最后**」。
    *   但 `a.jpeg` 与 `a.jpg` 的内容都是 jpeg —— **同一类型，不该互相改名**
    *   （否则 `a.jpeg` → `a.jpeg.jpg`，荒谬）。
    *   ⇒ 必须有「等价组」才能判断「末尾后缀是否已经正确」。
@@ -405,7 +552,7 @@ export class MagicType {
   /// ★★ 5.1.63 B1 BUG FIX：原为 `row.indexOf(t) >= 1`。
   ///   `EQUIV_EXTS` 的 **row[0] 就是规范名本身**，所以 `indexOf('jpg')` 返回 **0**，
   ///   `0 >= 1` 为 false ⇒ **jpg 与 jpg 被判成不同类** ⇒ 触发改名。
-  ///   现象（vivi 2026-10-05 真机 425 张批量）：
+  ///   现象：
   ///     `SelfieCity_xxx_save.jpg` → `SelfieCity_xxx_save_jpg.jpg`
   ///   （再经 5.1.57 的 dotsToUnderscores 把点换成 _ ⇒ 成了 `_jpg.jpg`）
   ///   ★ 只有**非规范名**（jpeg/jpe/jfif）碰巧正确 ⇒ 表现为「**有些** jpg 被加后缀」。
@@ -460,7 +607,7 @@ export class MagicType {
   /**
    * ★★ 5.1.57：把 stem 里的**所有 `.` 换成 `_`** —— 改名时用。
    *
-   * ## 为什么（vivi 2026-10-03 观察到的现象）
+   * ## 为什么
    *   相册把 `abc.1` 存成 `abc_1.jpg` / `abc_1_1.jpg` / `abc_1_2.jpg`
    *   ⇒ 沙箱里也保持同样写法，文件名与相册一致、也不再有多扩展名歧义。
    *
@@ -549,7 +696,7 @@ export class MagicType {
       const slash: number = path.lastIndexOf('/');
       const dir: string = slash >= 0 ? path.substring(0, slash) : '';
       // ★★★ 5.1.54：**完全不看「文件名里有哪些扩展名」，只看末尾那一段**。
-      //   规则（vivi 定）：**后缀正确就不管，不正确就把正确后缀加到文件名最后。**
+      //   规则：**后缀正确就不管，不正确就把正确后缀加到文件名最后。**
       //   1) 先剥掉 ` (n)` 复制后缀 —— `a.jpg (1)` 的真实名字是 `a.jpg`；
       //   2) 取**最后一个点之后**那段（`abc.1` ⇒ `1`）；
       //   3) 与魔数结果**同类型**（等价组判重）⇒ 已正确，不动；
@@ -619,6 +766,7 @@ export class MagicType {
 export class FileSink {
 
   private fd: number = -1;
+  /** 已写入字节数。续传时由 `appendAt` 预置成已有长度，所以不能是 readonly */
   private written: number = 0;
   readonly path: string;
 
@@ -652,6 +800,35 @@ export class FileSink {
     } catch (e) {
       Log.e(TAG, `创建空文件失败 ${path}`);
       return false;
+    }
+  }
+
+  /**
+   * 以「接着已有内容继续写」的方式打开（断点续传专用）。
+   *
+   * 与 `create()` 的唯一区别：**不 TRUNC**，且用 APPEND 让内核把写指针放在末尾。
+   * ⚠️ 不能用「先 create 再 seek」—— create 会先把文件截断成 0，
+   *   残片瞬间没了，续传就变成"从 0 开始但在第 N 字节接着写"，整段文件是坏的。
+   */
+  static appendAt(path: string): FileSink | null {
+    try {
+      const f: fileIo.File = fileIo.openSync(
+        path,
+        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.APPEND
+      );
+      let existing: number = 0;
+      try {
+        existing = fileIo.statSync(path).size;
+      } catch (e) {
+        existing = 0;
+      }
+      const sink: FileSink = new FileSink(path, f.fd);
+      sink.written = existing;
+      return sink;
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      Log.e(TAG, `打开续传文件失败 ${path}: ${err.code} ${err.message}`);
+      return null;
     }
   }
 
@@ -724,6 +901,17 @@ export class OutgoingFile {
   uri: string = '';
   /** 协议 fileType，由扩展名推断，见 FileKinds.inferType */
   fileType: number = 0;
+  /**
+   * 协议里的 `fileId` —— **断点续传的唯一键**。
+   *
+   * ⚠️ 必须**跨连接稳定**：同一个文件重发时要复用同一个 id，
+   *   对端才能靠它找到自己的 `.lanshare_resume/<fileId>.part` 并报出偏移。
+   *   早期实现是每次发送现生成一个 uuid，那样续传永远从 0 开始（等于没有续传）。
+   *
+   * 取值策略：`fromUri()` 时按「URI + 大小 + 修改时间」派生一次并缓存；
+   * 同一次会话里重发同一个文件 → 同一个 id。
+   */
+  fileId: string = '';
 
   static fromUri(uri: string): OutgoingFile {
     const f: OutgoingFile = new OutgoingFile();
@@ -735,7 +923,34 @@ export class OutgoingFile {
     const st: FileSizeResult = OutgoingFile.statSize(uri);
     f.size = st.size;
     f.sizeKnown = st.ok;
+    f.fileId = OutgoingFile.stableId(uri, st.size);
     return f;
+  }
+
+  /**
+   * 由 URI + 大小派生一个稳定的 32 位十六进制 id（与 UUID 同形，长度一致）。
+   *
+   * 为什么不用「随机 UUID 缓存起来」：进程被杀后重发就换了个 id，续传失效。
+   * 用内容寻址（URI + size 的哈希）才能真正跨进程稳定。
+   *
+   * ⚠️ 不把内容本身纳入哈希：读一遍整文件来算摘要，对大文件是灾难性的开销，
+   *   而 URI 已经唯一标识了那个文件。
+   */
+  private static stableId(uri: string, size: number): string {
+    const seed: string = `${uri}|${size}`;
+    // FNV-1a 32 位，跑四路不同初始值拼成 32 个 hex 字符
+    const outs: string[] = [];
+    const inits: number[] = [0x811C9DC5, 0x01000193, 0x9E3779B9, 0x85EBCA6B];
+    for (let k = 0; k < inits.length; k++) {
+      let h: number = inits[k];
+      for (let i = 0; i < seed.length; i++) {
+        h ^= seed.charCodeAt(i) & 0xFF;
+        // 乘以 16777619，用移位拼出来避免 32 位溢出丢精度
+        h = (h + (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24)) >>> 0;
+      }
+      outs.push((h >>> 0).toString(16).padStart(8, '0'));
+    }
+    return outs.join('');
   }
 
   /**

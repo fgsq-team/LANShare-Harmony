@@ -67,7 +67,7 @@ export class LanConfig {
   /**
    * 设备扫描/心跳间隔（秒）。Android: Config.SCANN_TIME
    *
-   * ⚠️ 本机取 3s 而不是原版的 5s（vivi 2026-10-01：「发现设备的速度」）。
+   * ⚠️ 本机取 3s 而不是原版的 5s。
    *    3s 只影响**我们主动广播**的频率，对端不受影响、协议不变 ——
    *    好处是我们对别人而言「刷新得更勤」，别人列表里我们不容易被判超时。
    */
@@ -88,7 +88,7 @@ export class LanConfig {
    */
   static readonly DEVICE_OFFLINE_MS: number = 8000;
 
-  // ---------- 设备「快速下线」探活（vivi 2026-10-01 第二/三次反馈） ----------
+  // ---------- 设备「快速下线」探活 ----------
   /**
    * 一条设备多久没动静，就开始对它做 **UDP 单播**探活（毫秒）。
    *
@@ -112,7 +112,7 @@ export class LanConfig {
    */
   static readonly DEVICE_PROBE_RETRY_MS: number = 1500;
 
-  // ---------- 设备「快速下线」的确定性凭据：TCP 复核（vivi 2026-10-01 第三次反馈） ----------
+  // ---------- 设备「快速下线」的确定性凭据：TCP 复核 ----------
   /**
    * ## 为什么 UDP 探活靠不住
    *
@@ -190,7 +190,7 @@ export class LanConfig {
   /** 目录展示名（Android: Config.FOLDER = "文件夹"） */
   static readonly FOLDER_NAME: string = '文件夹';
 
-  // ---------- 前台运行模式（vivi 2026-09-30 决策） ----------
+  // ---------- 前台运行模式 ----------
   /**
    * 应用退到后台时是否自动停止共享。
    *

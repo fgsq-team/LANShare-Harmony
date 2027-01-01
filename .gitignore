@@ -19,6 +19,8 @@ node_modules/
 .DS_Store
 *.iml
 local.properties
+__pycache__/
+*.pyc
 
 # ===== 协议对拍临时产物 =====
 tests/protocol-bytecheck/_build/
@@ -48,6 +50,8 @@ docs/hap_archive/
 # ===== 内部开发产物（含本机路径 / 设备标识 / 分发材料，不进公开仓库）=====
 # 仅从版本库移除，磁盘副本保留；需要时手动 git add -f
 push.cmd
+sign.cmd
+docs/构建与签名.md
 docs/patch_scripts/
 docs/doc_archive/
 docs/market/
